@@ -56,6 +56,7 @@ public struct ActiveWorkoutView: View {
     @State private var showingCompletionCheckIn = false
     @State private var showingPlateCalculator = false
     @State private var showingWarmupRamp = false
+    @State private var showingFullScreenRestTimer = false
     @State private var undoBlockedReason: String?
     @State private var equipmentProfiles: [EquipmentProfile] = []
     @FocusState private var isWeightFocused: Bool
@@ -132,6 +133,13 @@ public struct ActiveWorkoutView: View {
                     title: "\(pr.exerciseName) \(pr.weight) \(pr.unit)"
                 )
             )
+        }
+        #endif
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showingFullScreenRestTimer) {
+            RestTimerOverlayView(viewModel: viewModel) {
+                showingFullScreenRestTimer = false
+            }
         }
         #endif
         #if os(iOS)
@@ -1178,23 +1186,43 @@ public struct ActiveWorkoutView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Skip Rest button
-            Button {
-                viewModel.skipRest()
-            } label: {
-                Text("Skip Rest")
-                    .font(AppTheme.Typography.labelMedium)
-                    .foregroundColor(AppTheme.Accent.gold)
-                    .padding(.horizontal, AppTheme.Spacing.lg)
-                    .padding(.vertical, AppTheme.Spacing.sm)
-                    .background(AppTheme.Background.navy.opacity(0.5))
-                    .cornerRadius(AppTheme.CornerRadius.medium)
+            // Controls row: Full Screen & Skip Rest
+            HStack(spacing: AppTheme.Spacing.md) {
+                Button {
+                    showingFullScreenRestTimer = true
+                    HapticFeedback.light()
+                } label: {
+                    Label("Breathing", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(AppTheme.Typography.labelMedium)
+                        .foregroundColor(AppTheme.Accent.gold)
+                        .padding(.horizontal, AppTheme.Spacing.md)
+                        .padding(.vertical, AppTheme.Spacing.sm)
+                        .background(AppTheme.Background.navy.opacity(0.5))
+                        .cornerRadius(AppTheme.CornerRadius.medium)
+                }
+                .accessibilityLabel("Open full screen rest timer and breathing pacer")
+
+                Button {
+                    viewModel.skipRest()
+                } label: {
+                    Text("Skip Rest")
+                        .font(AppTheme.Typography.labelMedium)
+                        .foregroundColor(AppTheme.Accent.gold)
+                        .padding(.horizontal, AppTheme.Spacing.lg)
+                        .padding(.vertical, AppTheme.Spacing.sm)
+                        .background(AppTheme.Background.navy.opacity(0.5))
+                        .cornerRadius(AppTheme.CornerRadius.medium)
+                }
+                .accessibilityHint("Skip the remaining rest time")
             }
-            .accessibilityHint("Skip the remaining rest time")
         }
         .padding(AppTheme.Spacing.xl)
         .background(AppTheme.Background.navy)
         .cornerRadius(AppTheme.CornerRadius.large)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            showingFullScreenRestTimer = true
+        }
     }
 
     private var restTimerText: String {

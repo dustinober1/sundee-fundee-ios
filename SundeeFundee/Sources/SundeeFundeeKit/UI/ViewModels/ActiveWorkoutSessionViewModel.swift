@@ -18,6 +18,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     @Published public private(set) var currentExerciseIndex: Int = 0
     @Published public private(set) var currentSetIndex: Int = 0
     @Published public private(set) var restTimeRemaining: TimeInterval = 0
+    @Published public private(set) var restTargetDuration: TimeInterval = 0
     @Published public private(set) var isResting: Bool = false
     @Published public private(set) var elapsedSeconds: TimeInterval = 0
     @Published public private(set) var isComplete: Bool = false
@@ -57,7 +58,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     private var restTimerCancellable: AnyCancellable?
     private var elapsedTimerCancellable: AnyCancellable?
     private var restStartedAt: Date?
-    private var restTargetDuration: TimeInterval = 0
+    private var lastHapticCountdownSecond: Int?
     private var restSourceExerciseName: String?
     private var restSourceSetIndex: Int?
     private var acceptedSubstitutions: [String] = []
@@ -951,18 +952,21 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
                     self.restGuidanceReason = nil
                     self.restSourceExerciseName = nil
                     self.restSourceSetIndex = nil
+                    self.lastHapticCountdownSecond = nil
                     self.restTimerCancellable?.cancel()
                     self.restTimerCancellable = nil
                     self.restStartedAt = nil
                     if self.isRestChimeEnabled {
                         AudioRestChimeService.shared.playRestCompleteChime()
                     }
-                    // Haptic feedback
-#if canImport(UIKit) && os(iOS)
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-#endif
+                    HapticFeedback.success()
                 } else {
                     self.restTimeRemaining = remaining
+                    let sec = Int(ceil(remaining))
+                    if sec <= 3 && sec >= 1 && self.lastHapticCountdownSecond != sec {
+                        self.lastHapticCountdownSecond = sec
+                        HapticFeedback.light()
+                    }
                 }
                 self.updateLiveActivity()
             }

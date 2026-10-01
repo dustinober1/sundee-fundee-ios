@@ -3,6 +3,7 @@ import SwiftUI
 @available(iOS 18.0, macOS 15.0, watchOS 11.0, *)
 public struct ConsistencyMomentumView: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var showingShareSheet = false
 
     private let summary: ConsistencyMomentumSummary
 
@@ -57,7 +58,35 @@ public struct ConsistencyMomentumView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                #if os(iOS)
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingShareSheet = true
+                        HapticFeedback.light()
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("Share consistency momentum recap")
+                }
+                #endif
             }
+            #if os(iOS)
+            .sheet(isPresented: $showingShareSheet) {
+                ShareCardSheet(
+                    variant: .weeklyRecap(
+                        title: "CONSISTENCY RECAP",
+                        subtitle: summary.supportiveHeadline,
+                        badge: "\(summary.daysPresentThisWeek) Days Present",
+                        bullets: [
+                            "\(totalCheckIns) check-in days logged",
+                            "\(totalActionDays) active training days",
+                            "Momentum preserved across 4 weeks"
+                        ]
+                    ),
+                    defaultAspect: .story
+                )
+            }
+            #endif
         }
     }
 
