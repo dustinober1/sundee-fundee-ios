@@ -23,6 +23,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     @Published public private(set) var isComplete: Bool = false
     @Published public private(set) var isFinishing: Bool = false
     @Published public var celebrationEvents: [CelebrationEvent] = []
+    @Published public var activeCelebrationBanner: CelebrationEvent?
     @Published public var errorMessage: String?
     @Published public var pendingPRShare: PendingPRShare?
     @Published public private(set) var defaultEquipment: EquipmentAccess = .fullGym
@@ -1074,7 +1075,9 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
                     date: Date()
                 )
                 try await dataClient.save(newRecord, recordType: "OneRepMaxRecord")
-                celebrationEvents.append(.newPersonalRecord(exerciseName: exerciseName, weightKg: weightUnit == .kg ? estimated : estimated / 2.20462))
+                let prEvent = CelebrationEvent.newPersonalRecord(exerciseName: exerciseName, weightKg: weightUnit == .kg ? estimated : estimated / 2.20462)
+                celebrationEvents.append(prEvent)
+                activeCelebrationBanner = prEvent
                 if currentMax != nil, MinimalSurfacePolicy.shouldPromptShare(for: .personalRecord) {
                     pendingPRShare = PendingPRShare(
                         exerciseName: exerciseName,

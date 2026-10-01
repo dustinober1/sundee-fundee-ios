@@ -78,6 +78,17 @@ public struct ActiveWorkoutView: View {
             } else {
                 activeWorkoutView
             }
+
+            if let celebration = viewModel.activeCelebrationBanner {
+                ArtDecoCelebrationOverlay(
+                    title: celebrationTitle(celebration).uppercased(),
+                    subtitle: celebrationSubtitle(celebration, unit: viewModel.weightUnit == .kg ? "kg" : "lb"),
+                    onDismiss: {
+                        viewModel.activeCelebrationBanner = nil
+                    }
+                )
+                .zIndex(100)
+            }
         }
         .artDecoBackground()
         .alert("Abandon Workout?", isPresented: $showAbandonAlert) {

@@ -324,6 +324,7 @@ public struct DashboardView: View {
     private var compactLayout: some View {
         VStack(spacing: AppTheme.Spacing.lg) {
             welcomeHeader
+            coachNudgeBanner
             todayPresenceSection
             primaryActionSection
             cyclePhaseBanner
@@ -338,6 +339,7 @@ public struct DashboardView: View {
     private var regularLayout: some View {
         VStack(spacing: AppTheme.Spacing.lg) {
             welcomeHeader
+            coachNudgeBanner
 
             HStack(alignment: .top, spacing: AppTheme.Spacing.xl) {
                 VStack(spacing: AppTheme.Spacing.lg) {
@@ -469,6 +471,38 @@ public struct DashboardView: View {
 
     private var todayDate: String {
         Self.dateFormatter.string(from: Date())
+    }
+
+    // MARK: - Daily Coach One-Liner Banner
+
+    @ViewBuilder
+    private var coachNudgeBanner: some View {
+        if let summary = viewModel.insightsSummary, !summary.isEmpty {
+            ArtDecoCard {
+                HStack(alignment: .top, spacing: AppTheme.Spacing.md) {
+                    Image(systemName: "sparkles")
+                        .font(.title3)
+                        .foregroundColor(AppTheme.Accent.gold)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
+                        Text("DAILY COACH NOTE")
+                            .font(AppTheme.Typography.labelSmall)
+                            .tracking(2)
+                            .foregroundColor(AppTheme.Accent.gold)
+
+                        Text(summary)
+                            .font(AppTheme.Typography.bodyMedium)
+                            .foregroundColor(AppTheme.Text.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer()
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Daily coach note: \(viewModel.insightsSummary ?? "")")
+        }
     }
 
     // MARK: - Today Training Decision
