@@ -91,7 +91,7 @@ struct CycleCorrelationChart: View {
 
     private func phaseColor(_ phase: CyclePhase) -> Color {
         switch phase {
-        case .menstrual: return .red
+        case .menstrual: return AppTheme.Semantic.error
         case .follicular: return AppTheme.Accent.gold
         case .ovulation: return AppTheme.Accent.orange
         case .luteal: return AppTheme.Background.navy
