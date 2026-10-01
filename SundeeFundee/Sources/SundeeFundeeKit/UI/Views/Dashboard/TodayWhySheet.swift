@@ -9,6 +9,7 @@ struct TodayWhySheet: View {
     let cyclePhase: CyclePhase?
     let cycleConfidence: Double?
     @State private var deloadShareSummary: ShareSanitizedSummary?
+    @State private var showingSimulator: Bool = false
 
     private var trustBadges: [WorkoutTrustBadge] {
         WorkoutTrustBadgeBuilder.badges(
@@ -81,6 +82,18 @@ struct TodayWhySheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingSimulator = true
+                        HapticFeedback.light()
+                    } label: {
+                        Label("Simulator", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("Open Workout Simulator")
+                }
+            }
+            .sheet(isPresented: $showingSimulator) {
+                WorkoutSimulatorSheet()
             }
             #if os(iOS)
             .sheet(item: Binding(

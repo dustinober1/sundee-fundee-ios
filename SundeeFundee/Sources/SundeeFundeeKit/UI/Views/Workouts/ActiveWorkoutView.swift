@@ -57,6 +57,7 @@ public struct ActiveWorkoutView: View {
     @State private var showingPlateCalculator = false
     @State private var showingWarmupRamp = false
     @State private var showingFullScreenRestTimer = false
+    @State private var showingTechniqueSheet = false
     @State private var undoBlockedReason: String?
     @State private var equipmentProfiles: [EquipmentProfile] = []
     @FocusState private var isWeightFocused: Bool
@@ -241,9 +242,18 @@ public struct ActiveWorkoutView: View {
                 showingStationTakenPicker = true
             }
 
+            Button("View Technique Cues") {
+                showingTechniqueSheet = true
+            }
+
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Choose an adjustment for this workout.")
+        }
+        .sheet(isPresented: $showingTechniqueSheet) {
+            if let exercise = viewModel.currentExercise {
+                ExerciseTechniqueSheet(exerciseName: exercise.name)
+            }
         }
         .confirmationDialog("Station taken", isPresented: $showingStationTakenPicker) {
             ForEach(BlockedStationKind.allCases, id: \.self) { station in
