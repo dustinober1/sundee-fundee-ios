@@ -340,9 +340,8 @@ public actor HealthKitClient: @preconcurrency HealthClientProtocol {
         // Build metadata from exercises
         var metadata: [String: Any] = [:]
         metadata[HKMetadataKeyWorkoutBrandName] = "Sundee Fundee"
-
-        // Add exercise count to metadata
         metadata["com.sundeefundee.exerciseCount"] = exercises.count
+        metadata["com.sundeefundee.durationSeconds"] = max(0, endDate.timeIntervalSince(startDate))
 
         // Create workout configuration
         let configuration = HKWorkoutConfiguration()
@@ -354,6 +353,19 @@ public actor HealthKitClient: @preconcurrency HealthClientProtocol {
         // Begin collection
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             builder.beginCollection(withStart: startDate) { success, error in
+                if let error = error {
+                    continuation.resume(throwing: HealthError.queryFailed(underlying: error))
+                } else if !success {
+                    continuation.resume(throwing: HealthError.queryFailed(underlying: nil))
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+
+        // Add metadata to builder
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            builder.addMetadata(metadata) { success, error in
                 if let error = error {
                     continuation.resume(throwing: HealthError.queryFailed(underlying: error))
                 } else if !success {
