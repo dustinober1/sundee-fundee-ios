@@ -1140,15 +1140,10 @@ public class AuthViewModel: ObservableObject {
         _ result: AppleAuthResult,
         using client: any DataClientProtocol
     ) async throws {
-        try await client.save(
-            UserData(
-                userID: result.userID,
-                email: result.email ?? "",
-                givenName: result.givenName ?? "",
-                familyName: result.familyName ?? "",
-                createdAt: Date()
-            ),
-            recordType: "UserData"
+        try await saveAccountProfile(
+            userID: result.userID, email: result.email ?? "",
+            givenName: result.givenName ?? "", familyName: result.familyName ?? "",
+            dateCreated: Date(), using: client
         )
     }
 
@@ -1156,16 +1151,37 @@ public class AuthViewModel: ObservableObject {
         _ marker: PendingGuestMigration,
         using client: any DataClientProtocol
     ) async throws {
-        try await client.save(
-            UserData(
-                userID: marker.destinationUserID,
-                email: marker.email ?? "",
-                givenName: marker.givenName ?? "",
-                familyName: marker.familyName ?? "",
-                createdAt: marker.dateCreated
-            ),
-            recordType: "UserData"
+        try await saveAccountProfile(
+            userID: marker.destinationUserID, email: marker.email ?? "",
+            givenName: marker.givenName ?? "", familyName: marker.familyName ?? "",
+            dateCreated: marker.dateCreated, using: client
         )
+    }
+
+    private func saveAccountProfile(
+        userID: String, email: String, givenName: String, familyName: String,
+        dateCreated: Date, using client: any DataClientProtocol
+    ) async throws {
+        // Preserve legacy random CloudKit record names. A failed read cannot
+        // authorize appending a fresh profile on every migration retry.
+        let records = try await client.fetchRawRecords(recordType: "UserData")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let profiles = try records.map {
+            try decoder.decode(UserData.self, from: $0.encodedRecord())
+        }
+        let existing = profiles.filter { $0.userID == userID }.sorted {
+            if ($0.id == userID) != ($1.id == userID) { return $0.id == userID }
+            return $0.id < $1.id
+        }.first
+        try await client.save(UserData(
+            userID: userID,
+            email: email.isEmpty ? existing?.email ?? "" : email,
+            givenName: givenName.isEmpty ? existing?.givenName ?? "" : givenName,
+            familyName: familyName.isEmpty ? existing?.familyName ?? "" : familyName,
+            createdAt: existing?.createdAt ?? dateCreated,
+            id: existing?.id
+        ), recordType: "UserData")
     }
 
     private nonisolated static func defaultGuestMigration(
@@ -1262,9 +1278,34 @@ public class AuthViewModel: ObservableObject {
 // MARK: - UserData Model
 
 struct UserData: Codable, Sendable {
+    let id: String
     let userID: String
     let email: String
     let givenName: String
     let familyName: String
     let createdAt: Date
+
+    init(userID: String, email: String, givenName: String, familyName: String,
+         createdAt: Date, id: String? = nil) {
+        self.id = id ?? userID
+        self.userID = userID
+        self.email = email
+        self.givenName = givenName
+        self.familyName = familyName
+        self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, userID, email, givenName, familyName, createdAt
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        userID = try values.decode(String.self, forKey: .userID)
+        id = try values.decodeIfPresent(String.self, forKey: .id) ?? userID
+        email = try values.decode(String.self, forKey: .email)
+        givenName = try values.decode(String.self, forKey: .givenName)
+        familyName = try values.decode(String.self, forKey: .familyName)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+    }
 }
