@@ -39,12 +39,17 @@ public func calculatePrescribedWeight(
     overridePercentage: Double? = nil,
     energyMultiplier: Double = 1.0,
     cycleMultiplier: Double = 1.0,
-    recoveryMultiplier: Double = 1.0
+    recoveryMultiplier: Double = 1.0,
+    unit: WeightUnit = .lbs,
+    increment: WeightIncrement? = nil
 ) -> Double {
     let percentage = overridePercentage ?? defaultPercentage(reps: reps)
     let baseWeight = max * percentage
     let adjustedWeight = baseWeight * energyMultiplier * cycleMultiplier * recoveryMultiplier
-    return roundToNearest(adjustedWeight, increment: 5)
+    let rounding = increment ?? .standard(for: unit)
+    let rounded = WeightQuantity(value: adjustedWeight, unit: unit)
+        .roundedValue(in: rounding.unit, increment: rounding.value)
+    return WeightQuantity(value: rounded, unit: rounding.unit).value(in: unit)
 }
 
 /// Rounds a value to the nearest increment
