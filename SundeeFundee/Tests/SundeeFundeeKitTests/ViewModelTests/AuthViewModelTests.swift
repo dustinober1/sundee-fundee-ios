@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CloudKit
 import Foundation
 import Testing
@@ -6,6 +7,38 @@ import Testing
 @Suite("Auth view model guest conversion", .serialized)
 @MainActor
 struct AuthViewModelTests {
+    @Test("unsupported native credential state cannot complete restored deletion")
+    func unsupportedNativeStateRetainsDeletionIntent() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let intent = """
+            {"ownerID":"account-a","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"dataDeleted"}
+            """
+        store.save(key: AuthViewModel.pendingAccountDeletionKey, value: intent)
+        let nativeState = try #require(ASAuthorizationAppleIDProvider.CredentialState(rawValue: 999))
+        let nativeClient = AppleAuthClient { userID, completion in
+            #expect(userID == "account-a")
+            completion(nativeState, nil)
+        }
+        // Only the interactive authorization is mocked; lookup uses the real adapter.
+        let auth = TestAppleAuthClient(
+            result: makeAuthResult(), reauthenticationError: .cancelled,
+            nativeCredentialClient: nativeClient)
+        let source = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let viewModel = makeViewModel(
+            authClient: auth, sessionStore: store, sessionManager: manager,
+            source: source, destination: LifecycleDestinationClient(markerProbe: { true }))
+        await viewModel.restoreSession()
+        await viewModel.deleteAccount()
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == intent)
+        #expect(store.read(key: KeychainHelper.userIDKey) == "account-a")
+        #expect(viewModel.isAuthenticated)
+        #expect(viewModel.errorMessage != nil)
+        #expect(await auth.signInCount == 1)
+        #expect(await auth.revokeCount == 0)
+    }
+
     @Test("real local migration receipt survives auth activation failures and relaunch",
           arguments: [KeychainHelper.userIDKey, AuthViewModel.pendingGuestMigrationKey])
     func localReceiptAndAuthActivationComposition(_ failingKey: String) async throws {
@@ -1280,6 +1313,7 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
     private let reauthenticationError: AuthError?
     private let credentialState: AppleCredentialState
     private let credentialLookupFails: Bool
+    private let nativeCredentialClient: AppleAuthClient?
     private(set) var signOutCount = 0
     private(set) var revokeCount = 0
     private(set) var signInCount = 0
@@ -1292,7 +1326,8 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
         credentialGate: AuthSuspensionGate? = nil,
         signOutGate: AuthSuspensionGate? = nil,
         credentialState: AppleCredentialState = .authorized,
-        credentialLookupFails: Bool = false
+        credentialLookupFails: Bool = false,
+        nativeCredentialClient: AppleAuthClient? = nil
     ) {
         self.result = result
         self.failRevocation = failRevocation
@@ -1302,6 +1337,7 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
         self.signOutGate = signOutGate
         self.credentialState = credentialState
         self.credentialLookupFails = credentialLookupFails
+        self.nativeCredentialClient = nativeCredentialClient
     }
 
     func signIn(scopes: AppleAuthScope) async throws -> AppleAuthResult {
@@ -1319,6 +1355,9 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
 
     func getCredentialState(forUserID userID: String) async throws -> AppleCredentialState {
         await credentialGate?.suspend()
+        if let nativeCredentialClient {
+            return try await nativeCredentialClient.getCredentialState(forUserID: userID)
+        }
         if credentialLookupFails { throw AuthError.authorizationFailed(underlying: nil) }
         return credentialState
     }
