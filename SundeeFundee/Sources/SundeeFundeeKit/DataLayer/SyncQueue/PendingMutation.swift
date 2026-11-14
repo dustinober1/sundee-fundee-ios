@@ -66,6 +66,7 @@ public struct PendingMutation: Codable, Sendable, Identifiable, Equatable {
 /// Uses a configurable UserDefaults (defaults to .standard, can be an App Group suite)
 /// and stores mutations as a JSON array under a fixed key.
 public actor SyncQueueStore {
+    nonisolated let operationBarrier: OwnerMutationBarrier
     // MARK: - Properties
 
     private static let storageKey = "sync_queue_pending_mutations"
@@ -97,6 +98,7 @@ public actor SyncQueueStore {
         decoder.dateDecodingStrategy = .iso8601
         let frozen = initiallyFrozen
             || userDefaults.bool(forKey: Self.lifecycleFrozenStorageKey)
+        self.operationBarrier = OwnerMutationBarrier.shared(defaults: userDefaults, initiallyFrozen: frozen)
         let loadedMutations: [PendingMutation]
         let loadedStuck: [PendingMutation]
 
@@ -181,9 +183,10 @@ public actor SyncQueueStore {
 
     /// Persists the replay/write barrier before dropping both active and stuck
     /// entries. The barrier survives construction of a new queue after relaunch.
-    public func freezeAndPurge() {
+    public func freezeAndPurge() async {
         isLifecycleFrozen = true
         userDefaults.set(true, forKey: Self.lifecycleFrozenStorageKey)
+        await operationBarrier.freezeAndDrain()
         mutations = []
         stuck = []
         userDefaults.removeObject(forKey: Self.storageKey)
@@ -197,6 +200,7 @@ public actor SyncQueueStore {
         // the new generation; removing a tombstone must not revive old actors.
         userDefaults.set(UUID().uuidString, forKey: Self.lifecycleGenerationKey)
         userDefaults.removeObject(forKey: Self.lifecycleFrozenStorageKey)
+        operationBarrier.reopen()
     }
 
     public var isFrozen: Bool {
