@@ -3,6 +3,23 @@ import XCTest
 
 @MainActor
 final class ExportViewModelTests: XCTestCase {
+    func testAccountTransitionRejectsPreviouslyLoadedExport() async throws {
+        let suite = "ExportLifecycle.\(UUID().uuidString)"
+        let originalDefaults = SharedSnapshotStore.defaults
+        SharedSnapshotStore.defaults = UserDefaults(suiteName: suite)!
+        defer {
+            SharedSnapshotStore.defaults = originalDefaults
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let viewModel = ExportViewModel(dataClient: MockCloudKitClient())
+        await viewModel.loadExportData()
+        XCTAssertNotNil(viewModel.exportedData)
+        SharedSnapshotStore.clearAccountSnapshots()
+        XCTAssertNil(viewModel.generateJSONFile())
+        XCTAssertNil(viewModel.exportedData)
+        XCTAssertNotNil(viewModel.errorMessage)
+    }
+
     func testLoadCategoryCountsPrefillsVisibleCounts() async throws {
         let client = MockCloudKitClient()
         try await client.save(
