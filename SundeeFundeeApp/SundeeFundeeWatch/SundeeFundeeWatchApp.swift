@@ -104,7 +104,8 @@ private struct WatchLiveMirrorView: View {
                     Text("WEIGHT")
                         .font(AppTheme.Typography.labelSmall)
                         .foregroundColor(AppTheme.Text.secondary)
-                    Text(current.prescribedWeight == 0 ? "BW" : "\(Int(current.prescribedWeight))")
+                    Text(current.prescribedWeight == 0 ? "Unloaded" :
+                            "\(current.prescribedWeight.formatted()) \(state.weightUnitRaw ?? "unit unconfirmed")")
                         .font(AppTheme.Typography.monoLarge)
                         .foregroundColor(AppTheme.Text.primary)
                 }
