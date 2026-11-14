@@ -39,6 +39,8 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     @Published public private(set) var isCompletingSet: Bool = false
     @Published public private(set) var adaptationDecisionRecord: WorkoutAdaptationDecisionRecord?
     @Published public var autoregulationNotice: String?
+    @Published public private(set) var saveState: WorkoutSaveState = .saving
+    @Published public private(set) var needsWeightUnitConfirmation = false
 
     // MARK: - PR Share Prompt
 
@@ -54,7 +56,14 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
 
     private let dataClient: DataClientProtocol
     private let healthClient: HealthClientProtocol
-    private let startedAt: Date
+    private var startedAt: Date
+    private let sessionStore: any WorkoutSessionStoring
+    private let productionSession: DataClientFactory.Session?
+    private var preparationTask: Task<Void, Never>?
+    private var latestCheckpoint: WorkoutSessionCheckpoint?
+    private var restoreFailed = false
+    private var pendingFinish = false
+    private var pendingSessionRPE: Int?
     private var restTimerCancellable: AnyCancellable?
     private var elapsedTimerCancellable: AnyCancellable?
     private var restStartedAt: Date?
@@ -134,15 +143,27 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     public init(
         workout: Workout,
         adaptationDecisionRecord: WorkoutAdaptationDecisionRecord? = nil,
-        dataClient: DataClientProtocol = DataClientFactory.shared.client,
-        healthClient: HealthClientProtocol = HealthClientFactory.shared.client
+        dataClient: DataClientProtocol? = nil,
+        healthClient: HealthClientProtocol = HealthClientFactory.shared.client,
+        sessionStore: (any WorkoutSessionStoring)? = nil,
+        session: DataClientFactory.Session? = nil
     ) {
         self.workout = workout
         self.adaptationDecisionRecord = adaptationDecisionRecord
         self.id = workout.id
-        self.dataClient = dataClient
+        let boundSession = session ?? (dataClient == nil ? DataClientFactory.shared.session : nil)
+        self.productionSession = boundSession
+        guard let installedClient = boundSession?.client ?? dataClient else {
+            preconditionFailure("A workout session requires a data client.")
+        }
+        self.dataClient = installedClient
+        self.sessionStore = sessionStore ?? boundSession.map {
+            WorkoutSessionStore.production(ownerID: $0.ownerID)
+        } ?? WorkoutSessionStore()
         self.healthClient = healthClient
         self.startedAt = Date()
+        self.weightUnit = workout.weightUnit ?? .lbs
+        self.needsWeightUnitConfirmation = workout.weightUnit == nil
     }
 
     // MARK: - Session Lifecycle
@@ -179,7 +200,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
         startElapsedTimer()
         updateLiveActivity()
         Task {
-            await bootstrapSessionPreferences()
+            await prepareSession()
             await prepareWarmupIfNeeded()
         }
     }
@@ -269,7 +290,9 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
         setRPE: Int? = nil,
         sessionRPEForFinish: Int? = nil
     ) async {
-        guard !isCompletingSet else { return }
+        await prepareSession()
+        guard !isCompletingSet, !isFinishing, !isComplete, !needsWeightUnitConfirmation,
+              !restoreFailed, sessionIsCurrent else { return }
         guard currentExerciseIndex < workout.exercises.count,
               currentSetIndex < workout.exercises[currentExerciseIndex].targetSets.count else { return }
         isCompletingSet = true
@@ -285,6 +308,8 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
         let completedExercise = workout.exercises[currentExerciseIndex]
         let completedSet = workout.exercises[currentExerciseIndex].targetSets[currentSetIndex]
         let clampedSetRPE = setRPE.map { min(10, max(1, $0)) }
+        // Local durability precedes PRs, haptics and secondary writes.
+        guard await saveProgress() else { return }
         HapticFeedback.light()
 
         // 2. Check for PR using Epley formula
@@ -518,7 +543,8 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
                     for: .intermediate,
                     category: category
                 )
-                prescribedWeight = weightUnit == .kg ? (starter * 0.45359237).rounded() : starter
+                prescribedWeight = WeightQuantity(value: starter, unit: .lbs)
+                    .roundedValue(in: weightUnit, increment: WeightIncrement.standard(for: weightUnit).value)
             }
 
             let sets = (0..<max(1, setsCount)).map { _ in
@@ -647,25 +673,37 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     }
 
     public func finishWorkout(sessionRPE: Int? = nil) async {
+        await prepareSession()
+        guard !isFinishing, !isComplete, !needsWeightUnitConfirmation, !restoreFailed, sessionIsCurrent else { return }
+        pendingFinish = true
+        pendingSessionRPE = sessionRPE ?? pendingSessionRPE
         isFinishing = true
-
-        for i in workout.exercises.indices {
-            for j in workout.exercises[i].targetSets.indices {
-                if !workout.exercises[i].targetSets[j].isComplete {
-                    workout.exercises[i].targetSets[j].isComplete = true
-                    if workout.exercises[i].targetSets[j].completedWeight == nil,
-                       workout.exercises[i].targetSets[j].prescribedWeight > 0 {
-                        workout.exercises[i].targetSets[j].completedWeight = workout.exercises[i].targetSets[j].prescribedWeight
-                    }
-                    if workout.exercises[i].targetSets[j].actualReps == nil {
-                        workout.exercises[i].targetSets[j].actualReps = workout.exercises[i].targetSets[j].reps
-                    }
-                }
-            }
-        }
-
-        workout.completedAt = Date()
+        defer { isFinishing = false }
+        // Finishing early records only performed sets. Never invent reps/load.
+        let previousCompletion = workout.completedAt
+        workout.completedAt = previousCompletion ?? Date()
         workout.duration = max(1, Int(elapsedSeconds / 60))
+        guard await saveProgress() else {
+            workout.completedAt = previousCompletion
+            return
+        }
+        let mayDispatch: Bool
+        do {
+            mayDispatch = try await sessionStore.claimEffect(workoutID: workout.id, key: "completion-v1")
+        } catch {
+            errorMessage = "Your workout is saved on this device. Completion extras could not be recorded; contact support if this continues."
+            completePresentation()
+            return
+        }
+        guard mayDispatch, sessionIsCurrent else {
+            completePresentation()
+            return
+        }
+        let completion = WorkoutCompletionEvent(workout: workout, operationDate: workout.completedAt ?? workout.date)
+        NotificationCenter.default.post(name: .workoutCompleted, object: completion)
+        if completion.kind == .activeRecovery {
+            NotificationCenter.default.post(name: .intentionalRecoveryCompleted, object: completion)
+        }
 
         if !hasLoggedSetEffort, let sessionRPE {
             await saveEffortLog(
@@ -673,13 +711,6 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
                 setID: nil,
                 rpe: sessionRPE
             )
-        }
-
-        // Save to CloudKit
-        do {
-            try await dataClient.save(workout, recordType: "Workout")
-        } catch {
-            errorMessage = "We couldn't save your workout. Check your connection and try again."
         }
 
         // Update challenge volume
@@ -753,7 +784,12 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
 
         await requestReviewIfEligible()
 
-        // End Live Activity
+        completePresentation()
+    }
+
+    private func completePresentation() {
+        pendingFinish = false
+        // End Live Activity only after local durability has been established.
         let finalSnapshot = buildSnapshot(status: .completed)
         SharedSnapshotStore.writeActiveWorkoutState(nil)
 #if canImport(ActivityKit) && os(iOS)
@@ -763,13 +799,14 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
         stopRestTimer()
         elapsedTimerCancellable?.cancel()
         isComplete = true
-        isFinishing = false
     }
 
-    public func abandonWorkout() async {
+    @discardableResult
+    public func abandonWorkout() async -> Bool {
+        await prepareSession()
         // Save whatever was completed
         workout.duration = max(1, Int(elapsedSeconds / 60))
-        try? await dataClient.save(workout, recordType: "Workout")
+        guard await saveProgress() else { return false }
 
         let finalSnapshot = buildSnapshot(status: .completed)
         SharedSnapshotStore.writeActiveWorkoutState(nil)
@@ -779,6 +816,88 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
 
         stopRestTimer()
         elapsedTimerCancellable?.cancel()
+        return true
+    }
+
+    private var sessionIsCurrent: Bool {
+        guard let productionSession else { return true }
+        let current = DataClientFactory.shared.session
+        return productionSession.ownerID == current.ownerID && productionSession.generation == current.generation
+    }
+
+    public func prepareSession() async {
+        if let preparationTask { await preparationTask.value; return }
+        let task = Task { @MainActor in
+            do {
+                if let saved = try await sessionStore.load(id: workout.id) {
+                    workout = saved.workout
+                    startedAt = saved.startedAt
+                    elapsedSeconds = saved.elapsedSeconds
+                    currentExerciseIndex = min(saved.exerciseIndex, max(0, workout.exercises.count - 1))
+                    currentSetIndex = min(saved.setIndex, max(0, (currentExercise?.targetSets.count ?? 1) - 1))
+                    latestCheckpoint = saved
+                    if saved.workout.completedAt == nil,
+                       let exercise = workout.exercises.indices.first(where: {
+                           workout.exercises[$0].targetSets.contains { !$0.isComplete }
+                       }),
+                       let set = workout.exercises[exercise].targetSets.firstIndex(where: { !$0.isComplete }) {
+                        currentExerciseIndex = exercise
+                        currentSetIndex = set
+                    }
+                }
+                await bootstrapSessionPreferences()
+                if workout.completedAt != nil {
+                    await finishWorkoutAfterRestore()
+                } else if latestCheckpoint == nil {
+                    await saveProgress()
+                } else {
+                    saveState = latestCheckpoint?.needsSync == true ? .syncPending : .savedLocally
+                }
+            } catch {
+                restoreFailed = true
+                saveState = .saveFailed
+                errorMessage = "Your saved session could not be opened. Do not discard it; retry or contact support."
+            }
+        }
+        preparationTask = task
+        await task.value
+    }
+
+    private func finishWorkoutAfterRestore() async {
+        // Do not dispatch extras on automatic restoration. A prior dispatch
+        // may have been interrupted; claims prevent automatic duplication.
+        saveState = latestCheckpoint?.needsSync == true ? .syncPending :
+            (dataClient is LocalDataClient ? .savedLocally : .synced)
+        isComplete = true
+    }
+
+    public func confirmLegacyWeightUnit(_ unit: WeightUnit) async {
+        await prepareSession()
+        guard !restoreFailed, sessionIsCurrent else { return }
+        workout.weightUnit = unit
+        needsWeightUnitConfirmation = false
+        await bootstrapSessionPreferencesAfterConfirmation()
+        await saveProgress()
+    }
+
+    private func bootstrapSessionPreferencesAfterConfirmation() async {
+        let settings = await loadUserSettings()
+        if let converted = workout.converted(to: settings.weightUnit) { workout = converted }
+        weightUnit = settings.weightUnit
+    }
+
+    public func retrySave() async {
+        if restoreFailed {
+            restoreFailed = false
+            preparationTask = nil
+            await prepareSession()
+            guard !restoreFailed else { return }
+        }
+        if pendingFinish || workout.completedAt != nil || allSetsCompleted {
+            if isComplete { await saveProgress() } else { await finishWorkout(sessionRPE: pendingSessionRPE) }
+        } else {
+            await saveProgress()
+        }
     }
 
     private func bootstrapSessionPreferences() async {
@@ -787,7 +906,9 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
 
         let settings = await loadUserSettings()
         defaultEquipment = settings.defaultEquipment
-        weightUnit = settings.weightUnit
+        needsWeightUnitConfirmation = workout.weightUnit == nil
+        if let converted = workout.converted(to: settings.weightUnit) { workout = converted }
+        weightUnit = workout.weightUnit ?? settings.weightUnit
         barWeight = settings.barWeight
         await evaluateStartingWeightCalibration(using: settings)
     }
@@ -1055,19 +1176,14 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
             )
             let currentMax = records
                 .filter { $0.exerciseName == exerciseName }
-                .max { $0.weight < $1.weight }
+                .max {
+                    WeightQuantity(value: $0.weight, unit: $0.unit).kilograms <
+                        WeightQuantity(value: $1.weight, unit: $1.unit).kilograms
+                }
 
             let currentMaxInCurrentUnit: Double?
-            if let maxRecord = currentMax {
-                if maxRecord.unit == weightUnit {
-                    currentMaxInCurrentUnit = maxRecord.weight
-                } else if maxRecord.unit == .lbs && weightUnit == .kg {
-                    currentMaxInCurrentUnit = maxRecord.weight / 2.20462
-                } else {
-                    currentMaxInCurrentUnit = maxRecord.weight * 2.20462
-                }
-            } else {
-                currentMaxInCurrentUnit = nil
+            currentMaxInCurrentUnit = currentMax.map {
+                WeightQuantity(value: $0.weight, unit: $0.unit).value(in: weightUnit)
             }
 
             if estimated > (currentMaxInCurrentUnit ?? 0) {
@@ -1079,7 +1195,8 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
                     date: Date()
                 )
                 try await dataClient.save(newRecord, recordType: "OneRepMaxRecord")
-                let prEvent = CelebrationEvent.newPersonalRecord(exerciseName: exerciseName, weightKg: weightUnit == .kg ? estimated : estimated / 2.20462)
+                let prEvent = CelebrationEvent.newPersonalRecord(
+                    exerciseName: exerciseName, weightKg: WeightQuantity(value: estimated, unit: weightUnit).kilograms)
                 celebrationEvents.append(prEvent)
                 activeCelebrationBanner = prEvent
                 if currentMax != nil, MinimalSurfacePolicy.shouldPromptShare(for: .personalRecord) {
@@ -1087,7 +1204,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
                         exerciseName: exerciseName,
                         weight: estimated,
                         unit: weightUnit == .kg ? "kg" : "lb",
-                        previousBest: currentMax?.weight
+                        previousBest: currentMaxInCurrentUnit
                     )
                 }
                 personalRecordExerciseNames.insert(exerciseName)
@@ -1100,12 +1217,48 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
 
     // MARK: - Private: Persistence
 
-    private func saveProgress() async {
+    @discardableResult
+    private func saveProgress() async -> Bool {
+        guard !restoreFailed, sessionIsCurrent else { return false }
+        saveState = .saving
+        let checkpoint = WorkoutSessionCheckpoint(
+            workout: workout, startedAt: startedAt, elapsedSeconds: elapsedSeconds,
+            exerciseIndex: currentExerciseIndex, setIndex: currentSetIndex)
         do {
-            try await dataClient.save(workout, recordType: "Workout")
+            try await sessionStore.save(checkpoint)
+            latestCheckpoint = checkpoint
+            saveState = .savedLocally
         } catch {
-            errorMessage = "We couldn't save workout progress right now. Keep going and try again in a moment."
+            saveState = .saveFailed
+            errorMessage = "Your latest entries could not be saved on this device. Stay here and tap Retry Save. Free storage or contact support if this continues."
+            return false
         }
+        guard sessionIsCurrent else {
+            saveState = .syncPending
+            return true
+        }
+        do {
+            try await dataClient.save(checkpoint.workout, recordType: "Workout")
+            let pending: Bool
+            if let queue = dataClient as? SyncQueue {
+                let queued = await queue.pendingCount
+                let stuck = await queue.stuckMutations
+                pending = queued > 0 || !stuck.isEmpty
+            } else {
+                pending = false
+            }
+            if !pending {
+                try await sessionStore.acknowledge(id: workout.id, revision: checkpoint.revision)
+            }
+            if latestCheckpoint?.revision == checkpoint.revision {
+                saveState = pending ? .syncPending : (dataClient is LocalDataClient ? .savedLocally : .synced)
+                errorMessage = nil
+            }
+        } catch {
+            // A durable local checkpoint/outbox already exists.
+            if latestCheckpoint?.revision == checkpoint.revision { saveState = .syncPending }
+        }
+        return true
     }
 
     private func saveEffortLog(
@@ -1295,7 +1448,8 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
             progress: progress,
             current: currentStep,
             nextUp: nextUp,
-            rest: rest
+            rest: rest,
+            weightUnitRaw: workout.weightUnit?.rawValue
         )
     }
 }
