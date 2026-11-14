@@ -5,11 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
 env:
+  PYTHONDONTWRITEBYTECODE: "1"
   # Floors, not exact counts. These exist so a run that executes nothing —
   # a filter that matches no suites, a test target missing files, a bundle
   # that failed to load — cannot report success. xcodebuild in particular
@@ -18,18 +22,48 @@ env:
   #
   # Raise them as the suite grows. Lowering one should be a deliberate,
   # explained change in the same PR that removes the tests.
-  MIN_XCTEST: 900
-  MIN_SWIFT_TESTING: 190
-  MIN_IOS_TESTS: 900
+  MIN_XCTEST: 1000
+  MIN_SWIFT_TESTING: 240
+  MIN_IOS_TESTS: 1000
 
 jobs:
+  project-parity:
+    name: Project parity and gate regressions
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select pinned Xcode
+        run: python3 scripts/ci/toolchain.py select-xcode
+      - name: Install checksum-pinned XcodeGen
+        run: python3 scripts/ci/toolchain.py install-xcodegen
+      - name: Verify gate regressions
+        run: python3 scripts/ci/test_gates.py -v
+      - name: Validate checked-in CloudKit schema (no remote changes)
+        run: bash scripts/next-release-gate.sh --schema-only
+      - name: Check generated project and schemes
+        run: |
+          set -o pipefail
+          python3 scripts/ci/project_parity.py 2>&1 | tee "$RUNNER_TEMP/project-parity.log"
+      - name: Upload parity evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-parity
+          path: ${{ runner.temp }}/project-parity.log
+          if-no-files-found: warn
+
   package-tests:
     name: Package tests (macOS)
-    runs-on: macos-latest
+    needs: project-parity
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select pinned Xcode
+        run: python3 scripts/ci/toolchain.py select-xcode
 
       - name: Show toolchain
         run: |
@@ -40,15 +74,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: SundeeFundee/.build
-          key: spm-${{ runner.os }}-${{ hashFiles('SundeeFundee/Package.swift', 'SundeeFundee/Package.resolved') }}
-          restore-keys: spm-${{ runner.os }}-
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.ci-toolchain.json', 'SundeeFundee/Package.swift', 'SundeeFundee/Package.resolved') }}
 
       - name: Run swift test
         working-directory: SundeeFundee
         run: |
           set -o pipefail
           set +e
-          swift test 2>&1 | tee "$RUNNER_TEMP/package-tests.log"
+          swift test --enable-code-coverage 2>&1 | tee "$RUNNER_TEMP/package-tests.log"
           status=${PIPESTATUS[0]}
           set -e
           echo "swift test exit status: $status"
@@ -57,35 +90,29 @@ jobs:
       - name: Verify tests actually ran
         if: always()
         run: |
-          log="$RUNNER_TEMP/package-tests.log"
-          if [ ! -f "$log" ]; then
-            echo "::error::No test log was produced — the test step did not run."
-            exit 1
-          fi
+          python3 scripts/ci/verify_test_counts.py "$RUNNER_TEMP/package-tests.log" \
+            --min-xctest "$MIN_XCTEST" --min-swift-testing "$MIN_SWIFT_TESTING"
 
-          # Both counts appear once per suite and once as a total; take the largest.
-          xctest=$(grep -oE 'Executed [0-9]+ tests' "$log" | grep -oE '[0-9]+' | sort -rn | head -1)
-          swift_testing=$(grep -oE 'Test run with [0-9]+ tests' "$log" | grep -oE '[0-9]+' | sort -rn | head -1)
-          xctest=${xctest:-0}
-          swift_testing=${swift_testing:-0}
+      - name: Export package coverage
+        working-directory: SundeeFundee
+        run: |
+          coverage=$(swift test --show-codecov-path)
+          cp "$coverage" "$RUNNER_TEMP/package-coverage.json"
 
-          echo "XCTest executed:        $xctest (floor $MIN_XCTEST)"
-          echo "Swift Testing executed: $swift_testing (floor $MIN_SWIFT_TESTING)"
-
-          failed=0
-          if [ "$xctest" -lt "$MIN_XCTEST" ]; then
-            echo "::error::Only $xctest XCTest tests executed, expected at least $MIN_XCTEST."
-            failed=1
-          fi
-          if [ "$swift_testing" -lt "$MIN_SWIFT_TESTING" ]; then
-            echo "::error::Only $swift_testing Swift Testing tests executed, expected at least $MIN_SWIFT_TESTING."
-            failed=1
-          fi
-          exit $failed
+      - name: Upload package evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-test-evidence
+          path: |
+            ${{ runner.temp }}/package-tests.log
+            ${{ runner.temp }}/package-coverage.json
+          if-no-files-found: warn
 
   ios-tests:
     name: iOS tests (simulator)
-    runs-on: macos-latest
+    needs: project-parity
+    runs-on: macos-15
     # The suite itself takes about five minutes once built; the rest is build
     # time. Kept tight so a hanging test fails fast instead of burning an hour.
     timeout-minutes: 25
@@ -93,30 +120,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select pinned Xcode
+        run: python3 scripts/ci/toolchain.py select-xcode
+
       - name: Show toolchain
         run: xcodebuild -version
 
-      # Device names change between Xcode releases, so resolve a UDID from
-      # whatever the runner actually has rather than hardcoding a model.
-      - name: Pick an available iOS simulator
+      # Exact runtime/device, not an arbitrary device from another Xcode.
+      - name: Pick the pinned iOS simulator
         id: sim
         run: |
-          udid=$(xcrun simctl list devices available -j \
-            | jq -r '[.devices | to_entries[]
-                      | select(.key | test("iOS"))
-                      | .value[]
-                      | select(.isAvailable and (.name | test("iPhone")))
-                      | .udid] | first // empty')
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          udid=$(jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"]
+            // [] | map(select(.isAvailable and .name == "iPhone 17 Pro"))
+            | first | .udid // empty' "$RUNNER_TEMP/simulators.json")
           if [ -z "$udid" ]; then
-            echo "::error::No available iPhone simulator on this runner."
+            echo "::error::Pinned iOS 26.2 / iPhone 17 Pro unavailable. Check Xcode/CoreSimulator installation."
             exit 1
           fi
           echo "Using simulator $udid"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
-      # The Xcode test target lists its sources explicitly, so a test file added
-      # without regenerating the project is invisible to this job. The count
-      # check below is what catches that; this step surfaces it earlier.
+      - name: Build production configuration (simulator only)
+        working-directory: SundeeFundeeApp
+        run: |
+          set -o pipefail
+          xcodebuild build -project SundeeFundee.xcodeproj -scheme SundeeFundee \
+            -configuration Release -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$RUNNER_TEMP/sf-derived-data" \
+            2>&1 | tee "$RUNNER_TEMP/ios-release-build.log"
+
       - name: Run iOS test target
         working-directory: SundeeFundeeApp
         run: |
@@ -135,6 +168,9 @@ jobs:
             -project SundeeFundee.xcodeproj \
             -scheme SundeeFundee \
             -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$RUNNER_TEMP/sf-derived-data" \
+            -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
+            -enableCodeCoverage YES \
             -only-testing:SundeeFundeeTests \
             -skip-testing:SundeeFundeeTests/StoreKitSupportTipStoreIntegrationTests \
             2>&1 | tee "$RUNNER_TEMP/ios-tests.log"
@@ -146,26 +182,39 @@ jobs:
       - name: Verify iOS tests actually ran
         if: always()
         run: |
-          log="$RUNNER_TEMP/ios-tests.log"
-          if [ ! -f "$log" ]; then
-            echo "::error::No test log was produced — the test step did not run."
-            exit 1
-          fi
+          python3 scripts/ci/verify_test_counts.py "$RUNNER_TEMP/ios-tests.log" \
+            --min-xctest "$MIN_IOS_TESTS"
 
-          executed=$(grep -oE 'Executed [0-9]+ tests' "$log" | grep -oE '[0-9]+' | sort -rn | head -1)
-          executed=${executed:-0}
-          echo "iOS tests executed: $executed (floor $MIN_IOS_TESTS)"
-
-          if [ "$executed" -lt "$MIN_IOS_TESTS" ]; then
-            echo "::error::Only $executed tests executed on iOS, expected at least $MIN_IOS_TESTS."
-            echo "::error::A stale SundeeFundee.xcodeproj is the usual cause. The test target lists its sources explicitly, so run 'xcodegen generate' in SundeeFundeeApp after adding test files."
-            exit 1
-          fi
-
-      - name: Upload test log on failure
-        if: failure()
+      - name: Upload iOS evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-test-log
-          path: ${{ runner.temp }}/ios-tests.log
-          if-no-files-found: ignore
+          name: ios-test-evidence
+          path: |
+            ${{ runner.temp }}/ios-tests.log
+            ${{ runner.temp }}/ios-release-build.log
+            ${{ runner.temp }}/ios-tests.xcresult
+            ${{ runner.temp }}/simulators.json
+          if-no-files-found: warn
+
+  phase-0-gate:
+    name: Phase 0 release gate
+    if: always()
+    needs: [project-parity, package-tests, ios-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every baseline job to pass
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          jobs = json.loads(os.environ["NEEDS_JSON"])
+          failed = [name for name, job in jobs.items() if job["result"] != "success"]
+          if failed:
+              print("::error::Phase 0 is blocked by: " + ", ".join(failed))
+              sys.exit(1)
+          print("Project parity, package tests and iOS tests all passed.")
+          PY
