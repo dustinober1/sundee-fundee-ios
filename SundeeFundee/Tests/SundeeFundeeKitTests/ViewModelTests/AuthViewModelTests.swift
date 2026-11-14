@@ -439,6 +439,141 @@ struct AuthViewModelTests {
         #expect(!viewModel.isAuthenticated)
     }
 
+    @Test("sign-out freezes retained local writers through reactivation")
+    func signOutFreezesRetainedLocalWriters() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journalURL = root.appendingPathComponent("account-a.sqlite")
+        let presenceURL = root.appendingPathComponent("presence.json")
+        let owner = "account-a"
+
+        // Seed data through the instances a session would hold.
+        let journal = WorkoutSessionStore(url: journalURL)
+        let presence = PresenceLocalStore(fileURL: presenceURL, ownerID: owner)
+        _ = try await journal.claimEffect(workoutID: "retained-workout", key: "completion")
+        let record = DailyPresenceRecord(dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
+                                         firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400))
+        _ = try await presence.save(record, ownerID: owner)
+        let journalBytes = try Data(contentsOf: journalURL)
+        let presenceBytes = try Data(contentsOf: presenceURL)
+
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: owner)
+        store.save(key: KeychainHelper.userEmailKey, value: "a@example.com")
+        store.save(key: KeychainHelper.userNameKey, value: "Account A")
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: owner))
+        let manager = TestAuthDataSessionManager(ownerID: owner, client: MockCloudKitClient())
+
+        let viewModel = AuthViewModel(
+            authClient: auth,
+            sessionStore: store,
+            sessionManager: manager,
+            destinationClientFactory: { MockCloudKitClient() },
+            publicClientFactory: { MockCloudKitClient() },
+            localClientFactory: { MockCloudKitClient() },
+            guestMigration: { _, _, _, _, _ in throw DataError.lifecycleFrozen },
+            presenceCleanup: { _ in },
+            localFreeze: { requestedOwner in
+                #expect(requestedOwner == owner)
+                try await WorkoutSessionStore(url: journalURL).freezeWrites()
+                try await PresenceLocalStore(fileURL: presenceURL, ownerID: owner).freezeWrites()
+            },
+            restoreSessionOnInit: false
+        )
+
+        viewModel.signOut()
+        #expect(viewModel.isLoading)
+        while viewModel.isLoading { await Task.yield() }
+
+        // Session state is reset; snapshots and credentials are cleared.
+        #expect(!viewModel.isAuthenticated)
+        #expect(!viewModel.isGuest)
+        #expect(viewModel.userID == nil)
+        #expect(viewModel.errorMessage == nil)
+
+        // Retained writers cannot write after sign-out: the factory lease does
+        // not cover the file-service lifetime. The persisted fence blocks them.
+        do {
+            _ = try await journal.claimEffect(workoutID: "late-workout", key: "completion")
+            Issue.record("Retained journal writer must be frozen after sign-out")
+        } catch DataError.lifecycleFrozen {}
+        do {
+            _ = try await presence.save(record, ownerID: owner)
+            Issue.record("Retained presence writer must be frozen after sign-out")
+        } catch DataError.lifecycleFrozen {}
+
+        // Freshly constructed writers for the same files are frozen too.
+        do {
+            _ = try await WorkoutSessionStore(url: journalURL).claimEffect(workoutID: "fresh", key: "completion")
+            Issue.record("Fresh journal writer must be frozen after sign-out")
+        } catch DataError.lifecycleFrozen {}
+        do {
+            _ = try await PresenceLocalStore(fileURL: presenceURL, ownerID: owner).save(record, ownerID: owner)
+            Issue.record("Fresh presence writer must be frozen after sign-out")
+        } catch DataError.lifecycleFrozen {}
+
+        // Sign-out freezes; it does not purge. Data survives for the next sign-in.
+        #expect(try Data(contentsOf: journalURL) == journalBytes)
+        #expect(try Data(contentsOf: presenceURL) == presenceBytes)
+    }
+
+    @Test("sign-out keeps the session authenticated when Keychain cleanup is interrupted")
+    func signOutKeychainCleanupInterruptionRetainsState() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        store.save(key: KeychainHelper.userEmailKey, value: "a@example.com")
+        store.save(key: KeychainHelper.userNameKey, value: "Account A")
+        // One deletion fails midway; cleanup must not reset state partway.
+        store.failedDeleteKey = KeychainHelper.userEmailKey
+
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: "account-a"))
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: MockCloudKitClient())
+
+        let viewModel = AuthViewModel(
+            authClient: auth,
+            sessionStore: store,
+            sessionManager: manager,
+            destinationClientFactory: { MockCloudKitClient() },
+            publicClientFactory: { MockCloudKitClient() },
+            localClientFactory: { MockCloudKitClient() },
+            guestMigration: { _, _, _, _, _ in throw DataError.lifecycleFrozen },
+            presenceCleanup: { _ in },
+            localFreeze: { _ in },
+            restoreSessionOnInit: false
+        )
+
+        // Simulate an already-authenticated session.
+        viewModel.isAuthenticated = true
+        viewModel.userID = "account-a"
+        viewModel.userEmail = "a@example.com"
+        viewModel.userName = "Account A"
+
+        viewModel.signOut()
+        #expect(viewModel.isLoading)
+        while viewModel.isLoading { await Task.yield() }
+
+        // State is NOT reset: still authenticated, error reported, retryable.
+        #expect(viewModel.isAuthenticated)
+        #expect(viewModel.userID == "account-a")
+        #expect(viewModel.errorMessage != nil)
+        // First key cleared, failed key remains, subsequent keys remain.
+        #expect(store.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(store.read(key: KeychainHelper.userEmailKey) == "a@example.com")
+        #expect(store.read(key: KeychainHelper.userNameKey) == "Account A")
+
+        // Retry: every key now clears and state resets.
+        store.failedDeleteKey = nil
+        viewModel.signOut()
+        #expect(viewModel.isLoading)
+        while viewModel.isLoading { await Task.yield() }
+        #expect(!viewModel.isAuthenticated)
+        #expect(viewModel.userID == nil)
+        #expect(viewModel.errorMessage == nil)
+        #expect(store.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(store.read(key: KeychainHelper.userEmailKey) == nil)
+        #expect(store.read(key: KeychainHelper.userNameKey) == nil)
+    }
+
     @Test("restore owns the auth operation until delayed credential checks finish")
     func restoreExcludesSignOutAndDeletion() async throws {
         let gate = AuthSuspensionGate()
