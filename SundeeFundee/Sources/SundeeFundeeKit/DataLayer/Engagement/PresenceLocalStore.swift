@@ -366,8 +366,14 @@ public actor PresenceLocalStore: PresenceLocalStoring {
     }
 
     static func recoverInterruptedMigrationPreparation(ownerID: String) async throws {
+        try await recoverInterruptedMigrationPreparation(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Recover a frozen pre-migration fence for `ownerID` under `storageRoot`
+    /// (nil uses the default production path).
+    static func recoverInterruptedMigrationPreparation(ownerID: String, storageRoot: URL?) async throws {
         try await PresenceCacheCoordinator.shared.recoverMigrationPreparation(
-            fileURL: storageURL(ownerID: ownerID))
+            fileURL: storageURL(ownerID: ownerID, baseDirectoryURL: storageRoot))
     }
 
     public func load(ownerID: String) async throws -> [DailyPresenceRecord] {
