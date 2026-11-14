@@ -1,5 +1,6 @@
 import AuthenticationServices
 import CloudKit
+import CryptoKit
 import Foundation
 import Testing
 @testable import SundeeFundeeKit
@@ -1252,6 +1253,12 @@ struct AuthViewModelTests {
         return LocalDataClient(userDefaults: defaults)
     }
 
+    private nonisolated static func freshLocalClient(suite: String) -> LocalDataClient {
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return LocalDataClient(userDefaults: defaults)
+    }
+
     private func makeViewModel(
         authClient: TestAppleAuthClient,
         sessionStore: TestAuthSessionStore,
@@ -1316,6 +1323,224 @@ struct AuthViewModelTests {
         }
         return json["phase"] as? String
     }
+
+    // MARK: - Default guest migration storage-root injection
+
+    /// The production SQLite URL for an owner under a given storage root, mirroring
+    /// `WorkoutSessionStore.workoutURL` so tests can locate injected files without
+    /// duplicating the migration assembly itself.
+    private nonisolated static func migrationWorkoutURL(root: URL, ownerID: String) -> URL {
+        let owner = SHA256.hash(data: Data(ownerID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent("WorkoutSessions", isDirectory: true)
+            .appendingPathComponent("\(owner).sqlite")
+    }
+
+    /// Writes an owner-less (legacy) daily-presence envelope, as produced by a
+    /// pre-account global cache, to `url`.
+    private nonisolated static func writeLegacyPresenceFile(
+        at url: URL, id: String, dayKey: String
+    ) throws {
+        let record: [String: Any] = [
+            "actionEvidenceRaw": ["trained"],
+            "dateCreated": "2026-03-01T00:00:00Z",
+            "dateUpdated": "2026-03-01T00:00:00Z",
+            "dayKey": dayKey,
+            "firstOpenDate": "2026-03-01T00:00:00Z",
+            "id": id,
+            "modelVersion": 2,
+            "mostRecentOpenDate": "2026-03-01T00:00:00Z",
+            "participationLevelRaw": "showedUp",
+            "statusRaw": "ready",
+            "timeZoneIdentifier": "UTC",
+        ]
+        let envelope: [String: Any] = [
+            "nextRevision": 1,
+            "ownerID": "",
+            "pendingRevisions": [:],
+            "records": [record],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelope)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try data.write(to: url)
+    }
+
+    @Test("default guest migration without a cleanup receipt recovers and migrates legacy presence")
+    func defaultGuestMigrationNoReceiptMigratesLegacyPresence() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "migration-no-receipt-\(UUID().uuidString)"
+        let source = Self.freshLocalClient(suite: suite)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let destination = MockCloudKitClient()
+        let sourceOwner = "guest-owner"
+        let destinationOwner = "account-owner"
+
+        // Seed a legacy (owner-less) presence file under the storage root.
+        let legacyURL = root.appendingPathComponent("SundeeFundee", isDirectory: true)
+            .appendingPathComponent("daily-presence.json")
+        try Self.writeLegacyPresenceFile(at: legacyURL, id: "legacy-1", dayKey: "2026-11-01")
+
+        let destinationPresenceStore = PresenceLocalStore(
+            ownerID: destinationOwner, baseDirectoryURL: root
+        )
+        let result = try await AuthViewModel.defaultGuestMigration(
+            source: source,
+            destination: destination,
+            sourceOwnerID: sourceOwner,
+            destinationOwnerID: destinationOwner,
+            progress: { _ in },
+            storageRoot: root
+        )
+
+        // No receipt means interrupted preparation is recovered, legacy presence is
+        // discovered, and the migration completes.
+        #expect(result.totalCount > 0)
+        #expect(result.presencesMigrated == 1)
+        // Legacy presence was copied to the destination presence cache.
+        let destinationPresences = try await destinationPresenceStore.load(ownerID: destinationOwner)
+        #expect(destinationPresences.contains { $0.dayKey == "2026-11-01" })
+        // The legacy file was consumed by the migration, not left behind.
+        #expect(!FileManager.default.fileExists(atPath: legacyURL.path))
+        // The destination workout journal was constructed under the injected root.
+        #expect(FileManager.default.fileExists(atPath: Self.migrationWorkoutURL(root: root, ownerID: destinationOwner).path))
+        // A cleanup receipt was written so the next migration takes the receipt path.
+        #expect(try await source.migrationCleanupReceipt() != nil)
+    }
+
+    @Test("default guest migration with a cleanup receipt skips legacy presence migration")
+    func defaultGuestMigrationWithReceiptSkipsLegacyMigration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "migration-receipt-\(UUID().uuidString)"
+        let source = Self.freshLocalClient(suite: suite)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let destination = MockCloudKitClient()
+        let sourceOwner = "guest-owner"
+        let destinationOwner = "account-owner"
+
+        // First migration: no receipt, nothing to migrate → a cleanup receipt is saved.
+        _ = try await AuthViewModel.defaultGuestMigration(
+            source: source, destination: destination,
+            sourceOwnerID: sourceOwner, destinationOwnerID: destinationOwner,
+            progress: { _ in }, storageRoot: root)
+        #expect(try await source.migrationCleanupReceipt() != nil)
+
+        // A legacy presence file appears after the receipt already exists.
+        let legacyURL = root.appendingPathComponent("SundeeFundee", isDirectory: true)
+            .appendingPathComponent("daily-presence.json")
+        try Self.writeLegacyPresenceFile(at: legacyURL, id: "legacy-2", dayKey: "2026-11-02")
+        let destinationPresenceStore = PresenceLocalStore(
+            ownerID: destinationOwner, baseDirectoryURL: root
+        )
+
+        // Second migration: receipt present → legacy migration must be skipped.
+        _ = try await AuthViewModel.defaultGuestMigration(
+            source: source, destination: destination,
+            sourceOwnerID: sourceOwner, destinationOwnerID: destinationOwner,
+            progress: { _ in }, storageRoot: root)
+        #expect(FileManager.default.fileExists(atPath: legacyURL.path))
+        let destinationPresences = try await destinationPresenceStore.load(ownerID: destinationOwner)
+        #expect(destinationPresences.isEmpty)
+    }
+
+    @Test("default guest migration fails closed on an unreadable cleanup receipt")
+    func defaultGuestMigrationFailsOnUnreadableReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "migration-bad-receipt-\(UUID().uuidString)"
+        let source = Self.freshLocalClient(suite: suite)
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(Data("not a receipt".utf8), forKey: "guest_migration_cleanup_receipt")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let destination = MockCloudKitClient()
+
+        do {
+            _ = try await AuthViewModel.defaultGuestMigration(
+                source: source, destination: destination,
+                sourceOwnerID: "guest-owner", destinationOwnerID: "account-owner",
+                progress: { _ in }, storageRoot: root)
+            Issue.record("Expected an unreadable receipt to fail the migration.")
+        } catch {
+            // The receipt read failure propagates before any source cleanup or migration.
+        }
+    }
+
+    @Test("guest migration is never started while an account deletion is pending")
+    func guestMigrationNeverStartedDuringPendingDeletion() async throws {
+        let sessionStore = TestAuthSessionStore()
+        sessionStore.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let intent = #"""
+        {"ownerID":"account-a","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"deletingData"}
+        """#
+        sessionStore.save(key: AuthViewModel.pendingAccountDeletionKey, value: intent)
+        let destination = MockCloudKitClient()
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: "account-a"))
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: MockCloudKitClient())
+        let counter = GuestMigrationCallCounter()
+        let viewModel = AuthViewModel(
+            authClient: auth,
+            sessionStore: sessionStore,
+            sessionManager: manager,
+            destinationClientFactory: { destination },
+            publicClientFactory: { MockCloudKitClient() },
+            localClientFactory: { MockCloudKitClient() },
+            guestMigration: { _, _, _, _, _ in
+                await counter.increment()
+                throw DataError.lifecycleFrozen
+            },
+            presenceCleanup: { _ in },
+            restoreSessionOnInit: false
+        )
+        await viewModel.signInWithApple()
+        #expect(await counter.value == 0)
+        #expect(viewModel.errorMessage != nil)
+        #expect(sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) == intent)
+        #expect(!viewModel.isAuthenticated)
+    }
+
+    @Test("guest migration does not start when the pending marker cannot be saved")
+    func guestMigrationDoesNotStartWhenMarkerSaveFails() async throws {
+        let sessionStore = TestAuthSessionStore()
+        let intent = #"""
+        {"sourceOwnerID":"guest-local","destinationUserID":"account-a","email":null,"givenName":null,"familyName":null,"dateCreated":"2026-11-14T00:00:00Z","phase":"migrating"}
+        """#
+        sessionStore.save(key: AuthViewModel.pendingGuestMigrationKey, value: intent)
+        sessionStore.failedSaveKey = AuthViewModel.pendingGuestMigrationKey
+        let destination = MockCloudKitClient()
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: "account-a"))
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: MockCloudKitClient())
+        let counter = GuestMigrationCallCounter()
+        let viewModel = AuthViewModel(
+            authClient: auth,
+            sessionStore: sessionStore,
+            sessionManager: manager,
+            destinationClientFactory: { destination },
+            publicClientFactory: { MockCloudKitClient() },
+            localClientFactory: { MockCloudKitClient() },
+            guestMigration: { _, _, _, _, _ in
+                await counter.increment()
+                throw DataError.lifecycleFrozen
+            },
+            presenceCleanup: { _ in },
+            restoreSessionOnInit: false
+        )
+        await viewModel.signInWithApple()
+        #expect(await counter.value == 0)
+        #expect(viewModel.errorMessage != nil)
+        #expect(sessionStore.read(key: AuthViewModel.pendingGuestMigrationKey) == intent)
+        // A marker that cannot be saved is a safe failure: the guest session is
+        // not activated and migration never starts.
+        #expect(!viewModel.isGuest)
+    }
+}
+
+private actor GuestMigrationCallCounter {
+    private(set) var calls = 0
+    func increment() { calls += 1 }
+    var value: Int { calls }
 }
 
 enum PendingDeletionAuthorizationFailure: Sendable {
