@@ -765,7 +765,9 @@ public class AuthViewModel: ObservableObject {
             to: sourcePresenceStore,
             ownerID: sourceOwnerID
         )
-        return try await GuestDataMigrator(
+        let sourceWorkouts = WorkoutSessionStore.production(ownerID: sourceOwnerID)
+        try await sourceWorkouts.copy(to: WorkoutSessionStore.production(ownerID: destinationOwnerID))
+        let result = try await GuestDataMigrator(
             source: source,
             destination: destination,
             sourcePresenceStore: sourcePresenceStore,
@@ -773,12 +775,15 @@ public class AuthViewModel: ObservableObject {
             destinationPresenceStore: destinationPresenceStore,
             destinationPresenceOwnerID: destinationOwnerID
         ).migrate()
+        try await sourceWorkouts.clear()
+        return result
     }
 
     private nonisolated static func defaultPresenceCleanup(
         ownerID: String
     ) async throws {
         try await PresenceLocalStore(ownerID: ownerID).clear(ownerID: ownerID)
+        try await WorkoutSessionStore.production(ownerID: ownerID).clear()
     }
 
     private nonisolated static func migrateLegacyPresenceIfNeeded(
