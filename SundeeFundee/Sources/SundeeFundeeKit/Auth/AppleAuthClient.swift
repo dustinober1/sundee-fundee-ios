@@ -89,6 +89,13 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
     /// Delegate proxy that handles authorization callbacks.
     private var delegateProxy: AuthorizationDelegateProxy?
 
+    typealias CredentialStateLookup = @Sendable (
+        String,
+        @escaping @Sendable (ASAuthorizationAppleIDProvider.CredentialState, (any Error)?) -> Void
+    ) -> Void
+
+    private let credentialStateLookup: CredentialStateLookup
+
     // MARK: - Initialization
 
 #if !os(watchOS)
@@ -99,6 +106,7 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
     ///   presentation context automatically.
     public init(presentationContextProvider: (any ASAuthorizationControllerPresentationContextProviding)? = nil) {
         self.presentationContextProvider = presentationContextProvider
+        credentialStateLookup = Self.lookupNativeCredentialState
     }
 
     // MARK: - Configuration
@@ -111,8 +119,15 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
         self.presentationContextProvider = provider
     }
 #else
-    public init() {}
+    public init() {
+        credentialStateLookup = Self.lookupNativeCredentialState
+    }
 #endif
+
+    /// Internal native-callback seam; tests still execute the production adapter.
+    init(credentialStateLookup: @escaping CredentialStateLookup) {
+        self.credentialStateLookup = credentialStateLookup
+    }
 
     // MARK: - AppleAuthClientProtocol
 
@@ -174,30 +189,33 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
     /// - Returns: The current state of the user's credential.
     /// - Throws: `AuthError.credentialStateCheckFailed` if the check fails.
     public func getCredentialState(forUserID userID: String) async throws -> AppleCredentialState {
-        let provider = ASAuthorizationAppleIDProvider()
         return try await withCheckedThrowingContinuation { continuation in
-            provider.getCredentialState(forUserID: userID) { state, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.credentialStateCheckFailed(underlying: error))
-                    return
-                }
-
-                let credentialState: AppleCredentialState
-                switch state {
-                case .authorized:
-                    credentialState = .authorized
-                case .revoked:
-                    credentialState = .revoked
-                case .notFound:
-                    credentialState = .notFound
-                case .transferred:
-                    credentialState = .transferred
-                @unknown default:
-                    credentialState = .notFound
-                }
-
-                continuation.resume(returning: credentialState)
+            credentialStateLookup(userID) { state, error in
+                continuation.resume(with: Result { try Self.mapCredentialState(state, error: error) })
             }
+        }
+    }
+
+    nonisolated private static func lookupNativeCredentialState(
+        forUserID userID: String,
+        completion: @escaping @Sendable (ASAuthorizationAppleIDProvider.CredentialState, (any Error)?) -> Void
+    ) {
+        ASAuthorizationAppleIDProvider().getCredentialState(forUserID: userID, completion: completion)
+    }
+
+    nonisolated static func mapCredentialState(
+        _ state: ASAuthorizationAppleIDProvider.CredentialState,
+        error: (any Error)? = nil
+    ) throws -> AppleCredentialState {
+        if let error {
+            throw AuthError.credentialStateCheckFailed(underlying: error)
+        }
+        switch state {
+        case .authorized: return .authorized
+        case .revoked: return .revoked
+        case .notFound: return .notFound
+        case .transferred: return .transferred
+        @unknown default: return .notFound
         }
     }
 
