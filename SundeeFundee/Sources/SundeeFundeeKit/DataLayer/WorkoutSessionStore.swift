@@ -50,6 +50,7 @@ private final class WorkoutSQLiteConnection: @unchecked Sendable {
 public actor WorkoutSessionStore: WorkoutSessionStoring {
     private let url: URL?
     private var lifecycleFence: FileLifecycleFence?
+    private var preMigrationFence: FileLifecycleFence?
     private var writesFrozen = false
     private var isPurged = false
     private var connection: WorkoutSQLiteConnection?
@@ -68,6 +69,11 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
 
     public static func reopenForNewSession(ownerID: String) throws {
         try FileLifecycleFence(dataURL: productionURL(ownerID: ownerID)).reopen()
+    }
+
+    static func recoverInterruptedMigrationPreparation(ownerID: String) throws {
+        try FileLifecycleFence(dataURL: productionURL(ownerID: ownerID))
+            .recoverInterruptedMigrationPreparation()
     }
 
     private static func productionURL(ownerID: String) -> URL {
@@ -150,9 +156,20 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func freezeWrites() throws {
+        if !writesFrozen { preMigrationFence = lifecycleFence }
         try lifecycleFence?.freeze()
         if let url { lifecycleFence = FileLifecycleFence(dataURL: url) }
         writesFrozen = true
+    }
+
+    func resumeWritesAfterMigrationFailure() throws {
+        guard !isPurged else { throw DataError.lifecycleFrozen }
+        if let previous = preMigrationFence, let frozen = lifecycleFence {
+            try previous.restoreAfterMigrationFailure(frozenBy: frozen)
+            lifecycleFence = previous
+        }
+        preMigrationFence = nil
+        writesFrozen = false
     }
 
     private func checkWrites() throws {
