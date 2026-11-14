@@ -1351,10 +1351,17 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     // MARK: - Private: Live Activity
 
     private func updateLiveActivity() {
-        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else { return }
-        let status: ActiveWorkoutStatus = isResting ? .resting : .active
-        let snapshot = buildSnapshot(status: status)
-        SharedSnapshotStore.writeActiveWorkoutState(snapshot)
+        // `withSession` makes the token and frozen checks atomic under the
+        // shared snapshot lock, so a retained producer from a previous
+        // session cannot publish stale workout state after sign-out/deletion.
+        var liveSnapshot: ActiveWorkoutState?
+        SharedSnapshotStore.withSession(snapshotSessionToken) {
+            let status: ActiveWorkoutStatus = isResting ? .resting : .active
+            let snapshot = buildSnapshot(status: status)
+            liveSnapshot = snapshot
+            SharedSnapshotStore.writeActiveWorkoutState(snapshot)
+        }
+        guard let snapshot = liveSnapshot else { return }
 #if canImport(ActivityKit) && os(iOS)
         liveActivityManager?.update(snapshot)
 #endif
