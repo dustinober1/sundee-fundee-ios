@@ -4,6 +4,10 @@ import os.log
 
 private let authLogger = Logger(subsystem: "com.sundeefundee.app", category: "AppleAuth")
 
+public enum AppleRevocationError: Error, Sendable, Equatable {
+    case trustedServiceRequired
+}
+
 // MARK: - AppleAuthClientProtocol
 
 /// Protocol defining Sign in with Apple authentication operations.
@@ -208,56 +212,21 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
 
     /// Revokes the user's Sign in with Apple authorization.
     ///
-    /// This method informs Apple that the user's authorization for this app is
-    /// being revoked, following Apple's requirements for account deletion.
-    /// The caller must re-authenticate the user first to obtain a fresh
-    /// authorization code.
+    /// Revocation is unavailable without a trusted token-exchange service.
+    /// Apple's endpoint requires an access/refresh token and client-secret JWT,
+    /// not an authorization code. Never embed the private signing key in iOS,
+    /// leak the code in URL query parameters, or treat an HTTP failure as success.
     ///
     /// - Parameter authorizationCode: A fresh authorization code from re-authentication.
     /// - Throws: `AuthError.authorizationFailed` if revocation fails.
     public func revokeToken(authorizationCode: Data?) async throws {
-        guard let code = authorizationCode,
-              let codeString = String(data: code, encoding: .utf8) else {
+        guard let authorizationCode, !authorizationCode.isEmpty else {
             authLogger.error("❌ Cannot revoke token: no authorization code provided")
             throw AuthError.authorizationFailed(underlying: nil)
         }
 
-        authLogger.info("🔐 Revoking Apple ID authorization token")
-
-        // Build the token revocation request to Apple's REST endpoint.
-        // This is the on-device approach for apps without a backend server.
-        // The authorization code serves as the token hint for revocation.
-        var urlComponents = URLComponents()
-        urlComponents.scheme = "https"
-        urlComponents.host = "appleid.apple.com"
-        urlComponents.path = "/auth/revoke"
-        urlComponents.queryItems = [
-            URLQueryItem(name: "token", value: codeString),
-            URLQueryItem(name: "token_type_hint", value: "authorization_code")
-        ]
-
-        // Only reachable if URLComponents fails to assemble a valid URL from
-        // a fixed host — the token itself is query-encoded above.
-        guard let revokeURL = urlComponents.url else {
-            authLogger.error("❌ Cannot revoke token: malformed revoke URL")
-            throw AuthError.authorizationFailed(underlying: nil)
-        }
-
-        var request = URLRequest(url: revokeURL)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-
-        do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            if let httpResponse = response as? HTTPURLResponse {
-                authLogger.info("🔐 Token revocation response: \(httpResponse.statusCode)")
-            }
-        } catch {
-            // Log but don't block account deletion — data has already been wiped
-            authLogger.error("❌ Token revocation request failed: \(error.localizedDescription)")
-        }
-
-        await signOut()
+        authLogger.error("Apple token revocation requires a trusted service; deletion remains pending")
+        throw AppleRevocationError.trustedServiceRequired
     }
 }
 
