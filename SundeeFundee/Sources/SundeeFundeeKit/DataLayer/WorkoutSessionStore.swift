@@ -10,6 +10,33 @@ public enum WorkoutStoreError: Error {
     case storageFull
 }
 
+public struct WorkoutEffectClaim: Codable, Sendable, Equatable, Hashable {
+    public let workoutID: String
+    public let effectKey: String
+
+    public init(workoutID: String, effectKey: String) {
+        self.workoutID = workoutID
+        self.effectKey = effectKey
+    }
+}
+
+public struct WorkoutSessionStoreSnapshot: Codable, Sendable, Equatable {
+    public let checkpoints: [WorkoutSessionCheckpoint]
+    public let completionClaims: Set<WorkoutEffectClaim>
+
+    public init(
+        checkpoints: [WorkoutSessionCheckpoint],
+        completionClaims: Set<WorkoutEffectClaim>
+    ) {
+        self.checkpoints = checkpoints
+        self.completionClaims = completionClaims
+    }
+
+    public var checkpointIDs: Set<String> {
+        Set(checkpoints.map { $0.workout.id })
+    }
+}
+
 /// Connection lifetime is owned by one actor; SQLite additionally uses its
 /// serialized connection mode. Deinitialization only closes the handle.
 private final class WorkoutSQLiteConnection: @unchecked Sendable {
@@ -22,6 +49,9 @@ private final class WorkoutSQLiteConnection: @unchecked Sendable {
 /// Acknowledgement never erases an unacknowledged newer revision.
 public actor WorkoutSessionStore: WorkoutSessionStoring {
     private let url: URL?
+    private var lifecycleFence: FileLifecycleFence?
+    private var writesFrozen = false
+    private var isPurged = false
     private var connection: WorkoutSQLiteConnection?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -29,16 +59,26 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     /// nil creates a disposable in-memory store, useful for injected clients.
     public init(url: URL? = nil) {
         self.url = url
+        lifecycleFence = url.map { FileLifecycleFence(dataURL: $0) }
     }
 
     public static func production(ownerID: String) -> WorkoutSessionStore {
+        WorkoutSessionStore(url: productionURL(ownerID: ownerID))
+    }
+
+    public static func reopenForNewSession(ownerID: String) throws {
+        try FileLifecycleFence(dataURL: productionURL(ownerID: ownerID)).reopen()
+    }
+
+    private static func productionURL(ownerID: String) -> URL {
         let owner = SHA256.hash(data: Data(ownerID.utf8)).map { String(format: "%02x", $0) }.joined()
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SundeeFundee/WorkoutSessions", isDirectory: true)
-        return WorkoutSessionStore(url: root.appendingPathComponent("\(owner).sqlite"))
+        return root.appendingPathComponent("\(owner).sqlite")
     }
 
     public func save(_ checkpoint: WorkoutSessionCheckpoint) throws {
+        try checkWrites()
         // A broken existing payload is evidence, not permission to replace it.
         _ = try load(id: checkpoint.workout.id)
         let data = try encoder.encode(checkpoint)
@@ -57,6 +97,7 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func acknowledge(id: String, revision: String) throws {
+        try checkWrites()
         // No await within the transaction: another store/connection also
         // cannot replace a newer revision between this read and write.
         try transaction {
@@ -70,12 +111,14 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     /// once dispatch across retries/relaunch; ambiguous interrupted dispatch
     /// is not automatically repeated (it requires destination reconciliation).
     public func claimEffect(workoutID: String, key: String) throws -> Bool {
+        try checkWrites()
         try execute("INSERT OR IGNORE INTO effects (workout_id, effect_key) VALUES (?, ?)",
                     strings: [workoutID, key])
         return sqlite3_changes(try database()) == 1
     }
 
     public func clear() throws {
+        try checkWrites()
         try transaction {
             try execute("DELETE FROM sessions")
             try execute("DELETE FROM effects")
@@ -88,12 +131,57 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
         }
     }
 
+    /// Invalidates all old handles before removing account files. Purge must
+    /// also work for a corrupt/future-schema database without decoding it.
+    public func purge() throws {
+        try lifecycleFence?.freeze()
+        isPurged = true
+        connection = nil
+        guard let url else { return }
+        for fileURL in [
+            url,
+            url.appendingPathExtension("quarantined"),
+            URL(fileURLWithPath: url.path + "-wal"),
+            URL(fileURLWithPath: url.path + "-shm"),
+            URL(fileURLWithPath: url.path + "-journal")
+        ] where FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    public func freezeWrites() throws {
+        try lifecycleFence?.freeze()
+        if let url { lifecycleFence = FileLifecycleFence(dataURL: url) }
+        writesFrozen = true
+    }
+
+    private func checkWrites() throws {
+        guard !writesFrozen, !isPurged else { throw DataError.lifecycleFrozen }
+        try lifecycleFence?.check()
+    }
+
     /// Copy all checkpoints and dispatch claims before clearing the guest.
     /// Repeated imports preserve IDs and never remove destination claims.
     public func copy(to destination: WorkoutSessionStore) async throws {
-        let checkpoints = try rows("SELECT payload FROM sessions")
-        let prepared = try statement("SELECT workout_id, effect_key FROM effects")
-        var effects: [(String, String)] = []
+        let sourceSnapshot = try snapshot()
+        try await destination.importRecords(sourceSnapshot)
+        try await verifyCopiedRecords(in: destination, expected: sourceSnapshot)
+    }
+
+    public func importAndVerify(_ expected: WorkoutSessionStoreSnapshot) throws {
+        try importRecords(expected)
+        let actual = try snapshot()
+        let actualByID = Dictionary(uniqueKeysWithValues: actual.checkpoints.map { ($0.workout.id, $0) })
+        guard expected.checkpoints.allSatisfy({ actualByID[$0.workout.id] == $0 }),
+              expected.completionClaims.isSubset(of: actual.completionClaims) else {
+            throw WorkoutStoreError.unavailable
+        }
+    }
+
+    public func snapshot() throws -> WorkoutSessionStoreSnapshot {
+        let checkpoints = try rows("SELECT payload FROM sessions ORDER BY id")
+        let prepared = try statement("SELECT workout_id, effect_key FROM effects ORDER BY workout_id, effect_key")
+        var claims = Set<WorkoutEffectClaim>()
         var result = sqlite3_step(prepared)
         while result == SQLITE_ROW {
             guard let id = sqlite3_column_text(prepared, 0),
@@ -101,30 +189,65 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
                 sqlite3_finalize(prepared)
                 throw WorkoutStoreError.corrupt
             }
-            effects.append((String(cString: id), String(cString: key)))
+            claims.insert(
+                WorkoutEffectClaim(
+                    workoutID: String(cString: id),
+                    effectKey: String(cString: key)
+                )
+            )
             result = sqlite3_step(prepared)
         }
         sqlite3_finalize(prepared)
         guard result == SQLITE_DONE else { throw WorkoutStoreError.corrupt }
-        try await destination.importRecords(checkpoints, effects: effects)
+        return WorkoutSessionStoreSnapshot(
+            checkpoints: checkpoints.sorted { $0.workout.id < $1.workout.id },
+            completionClaims: claims
+        )
     }
 
-    private func importRecords(_ checkpoints: [WorkoutSessionCheckpoint], effects: [(String, String)]) throws {
+    public func verifyCopiedRecords(in destination: WorkoutSessionStore) async throws {
+        try await verifyCopiedRecords(in: destination, expected: snapshot())
+    }
+
+    private func verifyCopiedRecords(
+        in destination: WorkoutSessionStore,
+        expected: WorkoutSessionStoreSnapshot
+    ) async throws {
+        let actual = try await destination.snapshot()
+        let actualByID = Dictionary(
+            uniqueKeysWithValues: actual.checkpoints.map { ($0.workout.id, $0) }
+        )
+        for expectedCheckpoint in expected.checkpoints {
+            guard actualByID[expectedCheckpoint.workout.id] == expectedCheckpoint else {
+                throw WorkoutStoreError.unavailable
+            }
+        }
+        guard expected.completionClaims.isSubset(of: actual.completionClaims) else {
+            throw WorkoutStoreError.unavailable
+        }
+    }
+
+    private func importRecords(_ snapshot: WorkoutSessionStoreSnapshot) throws {
         try transaction {
-            for checkpoint in checkpoints {
+            for checkpoint in snapshot.checkpoints {
                 if let existing = try load(id: checkpoint.workout.id) {
-                    guard existing.workout == checkpoint.workout else { throw WorkoutStoreError.unavailable }
+                    guard existing == checkpoint else { throw WorkoutStoreError.unavailable }
                 } else {
                     try save(checkpoint)
                 }
             }
-            for (id, key) in effects {
-                _ = try claimEffect(workoutID: id, key: key)
+            for claim in snapshot.completionClaims {
+                _ = try claimEffect(
+                    workoutID: claim.workoutID,
+                    key: claim.effectKey
+                )
             }
         }
     }
 
     private func database() throws -> OpaquePointer {
+        guard !isPurged else { throw DataError.lifecycleFrozen }
+        try lifecycleFence?.check(readOnly: true)
         if let connection { return connection.handle }
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
