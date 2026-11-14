@@ -58,6 +58,13 @@ class TestCountGateTests(unittest.TestCase):
             "Test Suite 'All tests' passed at today.\n"
             " Executed 1000 tests, with 1000 tests skipped and 0 failures"), (0, 0))
 
+    def test_later_ui_runner_does_not_hide_unit_aggregate(self):
+        self.assertEqual(counts(
+            "Test Suite 'Selected tests' passed at today.\n"
+            " Executed 1129 tests, with 7 tests skipped and 0 failures\n"
+            "Test Suite 'All tests' passed at later.\n"
+            " Executed 3 tests, with 0 failures\n"), (1122, 0))
+
 
 class ProjectParityTests(unittest.TestCase):
     def test_moved_and_added_tests_are_detected_without_source_mutation(self):
