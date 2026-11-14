@@ -413,7 +413,11 @@ struct AuthViewModelTests {
         #expect(destination.recordCount(for: "Workout") == 1)
         #expect(firstViewModel.isAuthenticated)
         #expect(firstViewModel.errorMessage != nil)
-        #expect(SharedSnapshotStore.readCycle() != nil)
+        // Privacy projections disappear when deletion begins, even if the
+        // remote purge is interrupted and authentication must remain.
+        #expect(SharedSnapshotStore.readCycle() == nil)
+        #expect(SharedSnapshotStore.readReadiness() == nil)
+        #expect(SharedSnapshotStore.readNextWorkout() == nil)
 
         destination.failDeleteAllData = false
         let restoredManager = TestAuthDataSessionManager(
