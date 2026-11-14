@@ -5,6 +5,7 @@ import CloudKit
 public enum SyncQueueError: Error, LocalizedError, Sendable {
     case decodeFailed(String)
     case flushFailed(reason: String)
+    case lifecycleFrozen
 
     public var errorDescription: String? {
         switch self {
@@ -12,6 +13,8 @@ public enum SyncQueueError: Error, LocalizedError, Sendable {
             return "Failed to decode queued mutation: \(detail)"
         case .flushFailed(let reason):
             return "Flush failed: \(reason)"
+        case .lifecycleFrozen:
+            return "This account's queued writes are frozen while its data is being migrated or deleted."
         }
     }
 }
@@ -39,7 +42,11 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
     private let monitor: NetworkMonitor
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private let sessionIsCurrent: @Sendable () -> Bool
     private var isFlushing = false
+    private var isLifecycleFrozen: Bool
+    private var inFlightOperations = 0
+    private var lifecycleWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// Maximum number of retry attempts before giving up on a mutation.
     public let maxRetryAttempts: Int
@@ -58,12 +65,15 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         wrapping client: any DataClientProtocol,
         store: SyncQueueStore,
         monitor: NetworkMonitor,
-        maxRetryAttempts: Int = 10
+        maxRetryAttempts: Int = 10,
+        sessionIsCurrent: @escaping @Sendable () -> Bool = { true }
     ) {
         self.wrappedClient = client
         self.store = store
         self.monitor = monitor
         self.maxRetryAttempts = maxRetryAttempts
+        self.sessionIsCurrent = sessionIsCurrent
+        self.isLifecycleFrozen = store.lifecycleFrozenAtInitialization
         self.encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         self.decoder = JSONDecoder()
@@ -115,8 +125,9 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         predicate: NSPredicate,
         sortDescriptors: [NSSortDescriptor]?
     ) async throws -> [T] where T: Decodable & Sendable {
+        guard sessionIsCurrent() else { throw SyncQueueError.lifecycleFrozen }
         // Reads always delegate directly — never queued
-        try await wrappedClient.fetch(
+        return try await wrappedClient.fetch(
             recordType: recordType,
             predicate: predicate,
             sortDescriptors: sortDescriptors
@@ -127,12 +138,15 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         _ records: [T],
         recordType: String
     ) async throws where T: Encodable & Sendable {
+        try await beginLifecycleOperation()
+        defer { endLifecycleOperation() }
         guard !records.isEmpty else { return }
 
         do {
             try await wrappedClient.save(records, recordType: recordType)
         } catch let error as DataError {
             if case .networkError = error {
+                guard !isLifecycleFrozen else { throw SyncQueueError.lifecycleFrozen }
                 await enqueueSave(records: records, recordType: recordType)
                 return
             }
@@ -144,12 +158,15 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         recordIDs: [CKRecord.ID],
         recordType: String
     ) async throws {
+        try await beginLifecycleOperation()
+        defer { endLifecycleOperation() }
         guard !recordIDs.isEmpty else { return }
 
         do {
             try await wrappedClient.delete(recordIDs: recordIDs, recordType: recordType)
         } catch let error as DataError {
             if case .networkError = error {
+                guard !isLifecycleFrozen else { throw SyncQueueError.lifecycleFrozen }
                 await enqueueDelete(recordIDs: recordIDs, recordType: recordType)
                 return
             }
@@ -161,12 +178,39 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         try await wrappedClient.deleteAllData()
     }
 
+    public func fetchRawRecords(recordType: String) async throws -> [LifecycleRecord] {
+        guard sessionIsCurrent() else { throw SyncQueueError.lifecycleFrozen }
+        return try await wrappedClient.fetchRawRecords(recordType: recordType)
+    }
+
     public func saveFromJSON(
         _ jsonRecords: [Data],
         recordType: String
     ) async throws {
+        try await beginLifecycleOperation()
+        defer { endLifecycleOperation() }
         // Delegate directly — the wrapped client handles raw JSON
         try await wrappedClient.saveFromJSON(jsonRecords, recordType: recordType)
+    }
+
+    /// Stops new writes/replay, persists the barrier, waits for an in-flight
+    /// CloudKit operation to settle, then removes both pending and stuck writes.
+    public func freezeAndPurge() async {
+        isLifecycleFrozen = true
+        await store.freezeAndPurge()
+        if inFlightOperations > 0 {
+            await withCheckedContinuation { continuation in
+                lifecycleWaiters.append(continuation)
+            }
+        }
+        await store.freezeAndPurge()
+    }
+
+    /// Reopens this owner's queue only after an explicit successful sign-in.
+    /// Previously frozen actor instances intentionally stay frozen.
+    public func unfreezeForNewAuthenticatedSession() async {
+        await store.unfreezeForNewAuthenticatedSession()
+        isLifecycleFrozen = false
     }
 
     // MARK: - Queue Operations
@@ -175,9 +219,11 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
     /// Called automatically when connectivity returns.
     /// Can be called manually (e.g., on app foreground).
     public func flushQueue(allowBackoff: Bool = false) async {
-        guard !isFlushing else { return }
+        guard sessionIsCurrent(), !isFlushing, !isLifecycleFrozen, !(await store.isFrozen) else { return }
         isFlushing = true
+        inFlightOperations += 1
         defer { isFlushing = false }
+        defer { endLifecycleOperation() }
 
         let mutations = await store.allMutations()
         guard !mutations.isEmpty else { return }
@@ -188,6 +234,7 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         let now = Date()
 
         for mutation in mutations {
+            guard sessionIsCurrent(), !isLifecycleFrozen, !(await store.isFrozen) else { break }
             // Mutations already at/over the retry budget are stuck —
             // move them aside so they don't clog the queue forever.
             if mutation.attempts >= maxRetryAttempts {
@@ -229,6 +276,21 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
         guard let lastAttemptAt = mutation.lastAttemptAt else { return false }
         let delay = min(60.0 * pow(2.0, Double(max(0, mutation.attempts - 1))), 30.0 * 60.0)
         return now.timeIntervalSince(lastAttemptAt) < delay
+    }
+
+    private func beginLifecycleOperation() async throws {
+        guard sessionIsCurrent(), !isLifecycleFrozen, !(await store.isFrozen) else { throw SyncQueueError.lifecycleFrozen }
+        inFlightOperations += 1
+    }
+
+    private func endLifecycleOperation() {
+        inFlightOperations = max(0, inFlightOperations - 1)
+        guard inFlightOperations == 0, !lifecycleWaiters.isEmpty else { return }
+        let waiters = lifecycleWaiters
+        lifecycleWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     // MARK: - Private: Enqueue
