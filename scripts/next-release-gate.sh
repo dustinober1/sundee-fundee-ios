@@ -26,6 +26,10 @@ record_schema() {
     ' "$SCHEMA"
 }
 
+python3 "$ROOT/scripts/ci/lifecycle_schema_parity.py" \
+    --root "$ROOT" \
+    --schema "$SCHEMA"
+
 require_queryable_record_id() {
     local record_type="$1"
     local block="$2"
