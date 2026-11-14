@@ -1,0 +1,117 @@
+# User-data lifecycle registry v1
+
+`RecordLifecycleRegistry` is the shared inventory for user-record migration,
+export, account deletion, and coverage checks. Version 1 assigns each canonical
+record type a stable registry ID, CloudKit storage name, model decoder, essential
+fields, owner scope, and explicit migration/export/deletion policies. Storage
+aliases remain explicit; `EnrolledProgram` is a guest-local compatibility alias for
+`EnrolledProgramRecord`, while `Celebration` is a legacy CloudKit alias for
+`CelebrationEventRecord`.
+
+Guest promotion enumerates the guest store before copying. An unregistered local
+record type stops the operation without clearing guest data. Registered records
+are validated against their model, copied with their stable storage IDs, and
+verified against the destination before guest cleanup. Presence and the optional
+workout-session journal have their own merge/copy verification. A pre-cleanup
+failure leaves the guest source intact and writable for retry; once cleanup
+begins, the durable write freeze remains until lifecycle recovery finishes.
+
+Public challenge invitations, participants, reactions, and progress are shared
+records, not private user records. They are excluded from guest migration and
+portable export. Account deletion removes only public records whose owner field
+matches the deleted account.
+
+## Schema and verification boundary
+
+The checked-in `SundeeFundeeApp/cloudkit-schema.json` now contains entries for
+every canonical lifecycle record type, including the private service record
+types that were previously missing. The local parity gate checks registry/schema
+name coverage, queryable CloudKit record IDs, exact application fields for the
+newly documented record types, and explicit classification of non-user schema
+types:
+
+```sh
+python3 scripts/ci/lifecycle_schema_parity.py
+bash scripts/next-release-gate.sh --schema-only
+```
+
+These are static repository checks. They do not validate against the live
+CloudKit Development environment and do not deploy schema changes to Development
+or Production. Production schema deployment remains unauthorized.
+
+One pre-existing field-level discrepancy is outside the registry parity check:
+`CoachProfile.avgWorkoutsPerWeek` is `Double` in the Swift model but `INT64` in
+the checked-in CloudKit schema. It has not been changed or validated against
+CloudKit Development; compatibility and any required migration must be resolved
+before release. Registry/schema name parity is not evidence that this field is
+compatible.
+
+The migration tests create and migrate one valid fixture for every private
+registry model, assert its essential fields are present, and inject failures at
+source reads, destination reads/writes, destination verification, workout-journal
+transfer, source cleanup, and cleanup verification. They verify source retention,
+retry/write-freeze behavior, and shared-record exclusions.
+
+## Storage evidence and surfaces
+
+The naming decision is based on repository evidence, not a production lookup:
+the checked-in schema declares `EnrolledProgramRecord`, ordinary program UI paths
+read/write that name, and the previous guest migrator used `EnrolledProgram`.
+Fixtures exercise both local keys, duplicate IDs, content conflicts, and stable
+IDs. Neither a live `EnrolledProgram` CloudKit type nor its absence has been
+verified. No CloudKit type is renamed or deployed by this change.
+
+`RecordLifecycleRegistry.localSurfaces` additionally inventories SQLite sessions
+and dispatch claims, owner-scoped presence JSON, pending/stuck queue defaults,
+Keychain auth/intent, the guest cleanup receipt, App Group snapshots, device
+presentation preferences, and temporary export artifacts. This is in addition
+to the private/shared DataClient record descriptors, not a claim that all storage
+uses CloudKit.
+
+### Recovery boundaries
+
+- Strict lifecycle reads throw on malformed categories, records, and failed
+  CloudKit pages; ordinary UI decode-resilience is not used to authorize cleanup.
+- Guest cleanup stores a destination-bound verified snapshot before removing
+  sources. Retry can reconstruct verification even after the source SQLite file
+  was removed. A receipt cannot be reused for another destination.
+- The receipt is removed after authentication/marker commit. Account deletion
+  also removes a matching leftover receipt after a crash in that final window.
+- Queue generations prevent reopening an old store when a new authenticated
+  lifecycle removes the durable freeze. Factory session leases reject retained
+  clients after switching accounts.
+- SQLite and presence file fences prevent stale connections/actors from
+  recreating purged files; corrupt journals can be deleted without decoding.
+  Completion claims still mean **at-most-once dispatch**, not exactly-once delivery.
+- Deletion intent remains in Keychain until data cleanup, revocation and local
+  credential removal succeed. Corrupt lifecycle markers block restoration
+  rather than being interpreted as absent.
+- Delayed cycle/readiness/workout snapshot producers use session generations.
+  Widget reload requests and Live Activity termination are not device screenshot
+  evidence, nor can deleting the app's temporary export recall externally shared
+  copies.
+
+## Earlier local verification snapshot — 2026-11-14
+
+- `swift test --enable-code-coverage`: passed, 1,116 XCTest cases executed
+  (1 skipped, 0 failures) and 271 Swift Testing tests.
+- `python3 scripts/ci/lifecycle_schema_parity.py`,
+  `bash scripts/next-release-gate.sh --schema-only`, and `git diff --check`:
+  passed.
+- `python3 scripts/ci/test_gates.py`: 12 tests passed. The full project-parity
+  check remains non-green because the unrelated Watch scheme is modified; that
+  file is preserved and excluded from this work.
+- SwiftLint: 535 repository violations, 0 serious violations.
+- The first hosted simulator log is inconclusive: it stopped in the known
+  hanging StoreKit support-tip integration test. A CI-equivalent hosted run
+  excluding that documented test is pending under local Xcode 27.2 and the iOS
+  27.2 simulator; the incomplete log is not counted as a pass.
+
+## Release status
+
+This is an implementation candidate, **not complete SF-003/SF-004 acceptance or
+release approval**. See `docs/phase-2-trust-records.md` for the current run and
+remaining acceptance evidence. Live CloudKit schema/name validation, two-account
+interruption scenarios, physical Watch/widget checks, the pinned Xcode 26.3
+candidate run, and owner sign-off remain separate. No push, production deployment,
+upload, or App Store submission is authorized by this document.
