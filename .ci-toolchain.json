@@ -1,0 +1,7 @@
+{
+  "xcode_version": "26.3",
+  "xcode_build": "17C529",
+  "xcodegen_version": "2.46.0",
+  "xcodegen_url": "https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip",
+  "xcodegen_sha256": "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806"
+}
