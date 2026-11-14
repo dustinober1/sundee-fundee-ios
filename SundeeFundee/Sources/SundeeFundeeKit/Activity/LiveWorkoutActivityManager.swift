@@ -44,5 +44,13 @@ public final class LiveWorkoutActivityManager: @unchecked Sendable {
             await currentActivity.end(content, dismissalPolicy: .after(Date.now.addingTimeInterval(10)))
         }
     }
+
+    /// Ends every live workout activity without leaving a sensitive final
+    /// snapshot visible after the account is removed.
+    public static func endAllImmediately() async {
+        for activity in Activity<LiveWorkoutActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
 }
 #endif
