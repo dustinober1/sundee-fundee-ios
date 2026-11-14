@@ -55,6 +55,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     // MARK: - Private Properties
 
     private let dataClient: DataClientProtocol
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
     private let healthClient: HealthClientProtocol
     private var startedAt: Date
     private let sessionStore: any WorkoutSessionStoring
@@ -791,7 +792,9 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
         pendingFinish = false
         // End Live Activity only after local durability has been established.
         let finalSnapshot = buildSnapshot(status: .completed)
-        SharedSnapshotStore.writeActiveWorkoutState(nil)
+        SharedSnapshotStore.withSession(snapshotSessionToken) {
+            SharedSnapshotStore.writeActiveWorkoutState(nil)
+        }
 #if canImport(ActivityKit) && os(iOS)
         liveActivityManager?.end(finalSnapshot: finalSnapshot)
 #endif
@@ -809,7 +812,9 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
         guard await saveProgress() else { return false }
 
         let finalSnapshot = buildSnapshot(status: .completed)
-        SharedSnapshotStore.writeActiveWorkoutState(nil)
+        SharedSnapshotStore.withSession(snapshotSessionToken) {
+            SharedSnapshotStore.writeActiveWorkoutState(nil)
+        }
 #if canImport(ActivityKit) && os(iOS)
         liveActivityManager?.end(finalSnapshot: finalSnapshot)
 #endif
@@ -1346,6 +1351,7 @@ public class ActiveWorkoutSessionViewModel: ObservableObject, Identifiable {
     // MARK: - Private: Live Activity
 
     private func updateLiveActivity() {
+        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else { return }
         let status: ActiveWorkoutStatus = isResting ? .resting : .active
         let snapshot = buildSnapshot(status: status)
         SharedSnapshotStore.writeActiveWorkoutState(snapshot)
