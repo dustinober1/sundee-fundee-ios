@@ -82,14 +82,44 @@ uses CloudKit.
   clients after switching accounts.
 - SQLite and presence file fences prevent stale connections/actors from
   recreating purged files; corrupt journals can be deleted without decoding.
+  Journal operation locks also serialize in-process file opens/transactions
+  against purge; a generation check alone is not atomic with a delayed open.
   Completion claims still mean **at-most-once dispatch**, not exactly-once delivery.
 - Deletion intent remains in Keychain until data cleanup, revocation and local
   credential removal succeed. Corrupt lifecycle markers block restoration
   rather than being interpreted as absent.
 - Delayed cycle/readiness/workout snapshot producers use session generations.
+  Deletion/sign-out also persists a projection write freeze: even a new producer
+  with the latest token cannot publish until explicit non-deleting activation.
+  This is process-local coordination plus a persisted marker, not a proof of
+  atomic App Group transactions across the app, Watch and extensions.
   Widget reload requests and Live Activity termination are not device screenshot
   evidence, nor can deleting the app's temporary export recall externally shared
   copies.
+
+### Migration recovery usability follow-up
+
+Settings now exposes migration stages, the failed stage/category when available,
+and **Retry Guest Data Recovery** bound to the original destination. Verification
+counts remain actual records/checkpoints/claims, not optimistic enqueue counts.
+Auth restore, sign-in, deletion and sign-out are mutually exclusive on the app's
+auth view model; sign-out acquires the lock before launching asynchronous work.
+Corrupt/pending migration markers cannot be bypassed by starting a new guest.
+
+Before cleanup, a failed migration can restore **its own** sidecar freeze's prior
+generation so already-open guest workout/presence services remain writable. A
+newer deletion fence prevents that rollback. After process interruption, the
+authorized `.migrating`/no-cleanup-receipt path can recover preparation fences
+before constructing fresh stores; stale handles remain invalid. A cleanup receipt
+keeps the source fenced and retries verified recovery instead. It must not be
+reopened as an empty guest or re-run legacy-cache migration during cleanup.
+Do not generalize this migration-only recovery into a deletion-unfreeze action.
+
+Read-only schema access remains blocked by missing management credentials; see
+[schema investigation](lifecycle-schema-investigation.md). The automatic Apple
+revocation decision and a separately authorized device procedure are in
+[revocation decision](apple-revocation-decision.md) and
+[device acceptance](trust-records-device-acceptance.md).
 
 ## Earlier local verification snapshot — 2026-11-14
 
