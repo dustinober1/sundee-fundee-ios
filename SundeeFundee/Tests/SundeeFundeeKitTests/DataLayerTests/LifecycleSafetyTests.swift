@@ -3,6 +3,45 @@ import XCTest
 @testable import SundeeFundeeKit
 
 final class LifecycleSafetyTests: XCTestCase {
+    func testPublicWriterUsesOwnerFreezeWithoutPrivateQueueReplay() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let store = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let remote = MockCloudKitClient()
+        let writer = AccountScopedPublicClient(wrapped: remote, store: store,
+                                              sessionIsCurrent: { true })
+        try await writer.save(EnrolledProgramRecord(id: "first", name: "First", isActive: true),
+                              recordType: "Fixture")
+        await SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!).freezeAndPurge()
+        do {
+            try await writer.save(EnrolledProgramRecord(id: "late", name: "Late", isActive: true),
+                                  recordType: "Fixture")
+            XCTFail("A retained public writer must not recreate records after cleanup")
+        } catch {}
+        XCTAssertEqual(remote.recordCount(for: "Fixture"), 1)
+        let pending = await store.pendingCount
+        XCTAssertEqual(pending, 0)
+    }
+
+    func testOwnerWideDrainIncludesOperationsFromOtherQueueInstances() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let first = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let second = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        XCTAssertTrue(first.operationBarrier === second.operationBarrier)
+        try first.operationBarrier.acquire()
+        let completed = LifecycleDrainProbe()
+        let deletion = Task {
+            await second.freezeAndPurge()
+            completed.finish()
+        }
+        while !first.operationBarrier.isFrozen { await Task.yield() }
+        XCTAssertFalse(completed.isFinished, "Deletion cannot pass an old actor's in-flight write")
+        XCTAssertThrowsError(try second.operationBarrier.acquire())
+        first.operationBarrier.release()
+        await deletion.value
+        XCTAssertTrue(completed.isFinished)
+    }
     func testNewAuthenticationDoesNotReviveAnOldQueueStore() async throws {
         let suite = "LifecycleSafety.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -178,4 +217,11 @@ final class LifecycleSafetyTests: XCTestCase {
         let frozen = await stale.isFrozen
         XCTAssertTrue(frozen)
     }
+}
+
+private final class LifecycleDrainProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    var isFinished: Bool { lock.withLock { finished } }
+    func finish() { lock.withLock { finished = true } }
 }
