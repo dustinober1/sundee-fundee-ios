@@ -105,7 +105,9 @@ public struct WorkoutSimulatorSheet: View {
                                     Text("Medium").tag(EnergyLevel.medium)
                                     Text("High").tag(EnergyLevel.high)
                                 }
+                                #if !os(watchOS)
                                 .pickerStyle(.segmented)
+                                #endif
                             }
 
                             Divider()
@@ -120,7 +122,9 @@ public struct WorkoutSimulatorSheet: View {
                                     Text("Ovulation").tag(CyclePhase.ovulation)
                                     Text("Luteal").tag(CyclePhase.luteal)
                                 }
+                                #if !os(watchOS)
                                 .pickerStyle(.segmented)
+                                #endif
                             }
 
                             Divider()
