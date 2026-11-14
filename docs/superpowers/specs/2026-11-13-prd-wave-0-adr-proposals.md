@@ -1,7 +1,7 @@
 # PRD v1.0 Wave 0 — Architecture Decisions
 
 **Date:** 2026-11-13  
-**Status:** Accepted contracts; ADR-03 storage-engine selection remains deferred
+**Status:** Accepted contracts; ADR-03 checkpoint engine selected after Phase 1 prototype
 **Scope:** SF-001/002/003/004/008/009/010 and the shared contracts they depend on  
 **Constraints:** Swift 6, CloudKit-only sync backend, no external packages, backwards-compatible production data, no unapproved production schema changes.
 
@@ -88,7 +88,7 @@ Migration, export, deletion, privacy inventory and tests each need to know which
 
 ## ADR-03 — Durable local save and CloudKit synchronization contract
 
-**Status:** Contract accepted — 2026-11-13, product-owner approval in conversation; storage-engine choice deferred
+**Status:** Contract accepted — 2026-11-13, product-owner approval in conversation; system SQLite selected by engineering for workout checkpoints after Phase 1 prototype (see `docs/phase-1-integrity.md`). Full SF-009 repository scope remains deferred.
 **Decision owner:** Engineering + product owner  
 **Related requirements:** SF-002, SF-004, SF-008, SF-009, SF-024
 
@@ -133,4 +133,4 @@ An active workout must survive loss of connectivity and process termination. Clo
 - [x] Approve the static registry and explicit legacy-alias policy in ADR-02. Actual deployed names still require verification.
 - [x] Approve ADR-03’s durability/sync contract.
 - [x] Record product-owner approval and date for each accepted contract.
-- [ ] Choose the local-store engine after a focused prototype; this implementation decision remains open.
+- [x] Choose system SQLite for workout checkpoints after a focused prototype; see `docs/phase-1-integrity.md` for alternatives, recovery behavior, evidence, and limits.
