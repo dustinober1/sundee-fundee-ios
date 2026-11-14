@@ -32,6 +32,7 @@ public final class CyclePhaseCache: ObservableObject {
 
     private let healthClient: HealthClientProtocol
     private let dataClient: DataClientProtocol
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
 
     /// Minimum seconds between full refreshes.
     private let throttleInterval: TimeInterval = 60
@@ -256,6 +257,7 @@ public final class CyclePhaseCache: ObservableObject {
     // MARK: - Snapshot
 
     private func writeSnapshot() {
+        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else { return }
         SharedSnapshotStore.writeCycle(
             CyclePhaseSnapshot(
                 phaseRaw: currentPhase?.rawValue,
