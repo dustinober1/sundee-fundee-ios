@@ -30,12 +30,13 @@ import Foundation
 /// // Reset for next test
 /// mockClient.reset()
 /// ```
-public final class MockCloudKitClient: DataClientProtocol, @unchecked Sendable {
+public final class MockCloudKitClient: DataClientProtocol, PersistedRecordTypeListing, @unchecked Sendable {
     // MARK: - Properties
 
     /// In-memory storage grouped by record type.
     /// Each record is stored as a dictionary representation.
     private var storage: [String: [[String: Any]]] = [:]
+    private var failingFetchRecordTypes: Set<String> = []
 
     /// Serial queue for thread-safe access.
     private let queue = DispatchQueue(label: "com.sundeefundee.mock-cloudkit-client", qos: .userInitiated)
@@ -71,6 +72,13 @@ public final class MockCloudKitClient: DataClientProtocol, @unchecked Sendable {
         predicate: NSPredicate,
         sortDescriptors: [NSSortDescriptor]?
     ) async throws -> [T] where T: Decodable & Sendable {
+        let shouldFail = queue.sync {
+            failingFetchRecordTypes.contains(recordType)
+        }
+        if shouldFail {
+            throw DataError.networkError(underlying: nil)
+        }
+
         // Get records for this type (thread-safe)
         let records = queue.sync {
             storage[recordType] ?? []
@@ -205,6 +213,33 @@ public final class MockCloudKitClient: DataClientProtocol, @unchecked Sendable {
         reset()
     }
 
+    public func persistedRecordTypeNames() async -> Set<String> {
+        Set(storedRecordTypes())
+    }
+
+    public func saveFromJSON(
+        _ jsonRecords: [Data],
+        recordType: String
+    ) async throws {
+        for data in jsonRecords {
+            guard let dictionary = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = dictionary["id"] as? String,
+                  !id.isEmpty else {
+                throw DataError.invalidData(description: "Raw record has no stable ID")
+            }
+            queue.sync {
+                if storage[recordType] == nil {
+                    storage[recordType] = []
+                }
+                if let index = storage[recordType]?.firstIndex(where: { $0["id"] as? String == id }) {
+                    storage[recordType]?[index] = dictionary
+                } else {
+                    storage[recordType]?.append(dictionary)
+                }
+            }
+        }
+    }
+
     // MARK: - Test Helpers
 
     /// Clears all stored data.
@@ -213,6 +248,19 @@ public final class MockCloudKitClient: DataClientProtocol, @unchecked Sendable {
     public func reset() {
         queue.sync {
             storage.removeAll()
+            failingFetchRecordTypes.removeAll()
+        }
+    }
+
+    /// Enables or disables a deterministic fetch failure for lifecycle and
+    /// partial-export tests.
+    public func setFetchFailure(_ shouldFail: Bool, for recordType: String) {
+        queue.sync {
+            if shouldFail {
+                failingFetchRecordTypes.insert(recordType)
+            } else {
+                failingFetchRecordTypes.remove(recordType)
+            }
         }
     }
 
