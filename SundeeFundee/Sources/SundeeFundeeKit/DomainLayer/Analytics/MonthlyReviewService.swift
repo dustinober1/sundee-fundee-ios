@@ -189,8 +189,8 @@ public enum MonthlyReviewService {
         if workouts.count >= 4 {
             let sortedWorkouts = workouts.sorted { $0.date < $1.date }
             let midpoint = sortedWorkouts.count / 2
-            let firstHalfVolume = sortedWorkouts[..<midpoint].reduce(0.0) { $0 + $1.totalVolume }
-            let secondHalfVolume = sortedWorkouts[midpoint...].reduce(0.0) { $0 + $1.totalVolume }
+            let firstHalfVolume = sortedWorkouts[..<midpoint].reduce(0.0) { $0 + ($1.totalVolume(in: .lbs) ?? 0) }
+            let secondHalfVolume = sortedWorkouts[midpoint...].reduce(0.0) { $0 + ($1.totalVolume(in: .lbs) ?? 0) }
             let firstHalfCount = Double(midpoint)
             let secondHalfCount = Double(sortedWorkouts.count - midpoint)
 
