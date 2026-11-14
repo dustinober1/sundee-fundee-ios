@@ -4,6 +4,13 @@ Scope: ADR-02, SF-003/SF-004, and their queue/export safety integration.
 Branch: `feature/prd-wave-0`; starting HEAD `fd6db5de`.
 No push, production schema deployment, upload, submission or release.
 
+**Follow-up:** [Trust-and-records acceptance audit](phase-2-followup-audit.md)
+records the subsequent auth-overlap, migration recovery, journal file-lifetime,
+profile-idempotency and snapshot-write-fencing fixes. The original verification
+snapshot below remains historical; use the follow-up's candidate/evidence for
+the current implementation. Apple revocation, live schema and device acceptance
+remain open.
+
 ## Checkout and implementation
 
 The session began with an existing uncommitted lifecycle implementation and
