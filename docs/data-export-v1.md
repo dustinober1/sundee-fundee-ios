@@ -27,6 +27,9 @@ Each section has a stable registry `id`, a display name, canonical
 name. A source includes its own status, record count, optional retry guidance,
 and `records`. Records retain their source model field names and values and
 include a stable `id`; no export-time unit conversion or field renaming occurs.
+The registry explicitly omits private pod `inviteCode` access secrets; section
+field semantics disclose this redaction. Public invitation tokens and auth
+credentials are not exported.
 The source name is the storage provenance. Legacy aliases are not silently
 merged, so identical IDs from two storage names remain attributable.
 
