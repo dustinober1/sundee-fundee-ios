@@ -31,6 +31,13 @@ private struct KeychainAuthSessionStore: AuthSessionStoring {
 protocol AuthDataSessionManaging: Sendable {
     var session: DataClientFactory.Session { get }
     func activate(client: any DataClientProtocol, ownerID: String)
+    func activateFrozen(client: any DataClientProtocol, ownerID: String)
+}
+
+extension AuthDataSessionManaging {
+    func activateFrozen(client: any DataClientProtocol, ownerID: String) {
+        activate(client: client, ownerID: ownerID)
+    }
 }
 
 extension DataClientFactory: AuthDataSessionManaging {}
@@ -109,11 +116,47 @@ private struct PendingGuestMigration: Codable, Sendable {
     }
 }
 
+private enum PendingAccountDeletionPhase: String, Codable, Sendable {
+    case deletingData
+    case dataDeleted
+}
+
+private struct PendingAccountDeletion: Codable, Sendable {
+    let ownerID: String
+    let isGuest: Bool
+    let dateCreated: Date
+    let phase: PendingAccountDeletionPhase
+
+    init(
+        ownerID: String,
+        isGuest: Bool,
+        dateCreated: Date = Date(),
+        phase: PendingAccountDeletionPhase = .deletingData
+    ) {
+        self.ownerID = ownerID
+        self.isGuest = isGuest
+        self.dateCreated = dateCreated
+        self.phase = phase
+    }
+
+    func transitioning(to phase: PendingAccountDeletionPhase) -> Self {
+        Self(
+            ownerID: ownerID,
+            isGuest: isGuest,
+            dateCreated: dateCreated,
+            phase: phase
+        )
+    }
+}
+
 private enum AuthLifecycleError: Error {
     case pendingMigrationCouldNotBeSaved
     case authenticatedSessionCouldNotBeSaved
     case pendingMigrationCouldNotBeCleared
     case pendingAccountDidNotMatch
+    case pendingDeletionCouldNotBeSaved
+    case pendingDeletionCouldNotBeCleared
+    case credentialsCouldNotBeCleared
 }
 
 typealias GuestMigrationOperation = @Sendable (
@@ -145,6 +188,7 @@ public class AuthViewModel: ObservableObject {
 
     public nonisolated static let guestUserID = "guest_local"
     nonisolated static let pendingGuestMigrationKey = "guest_migration_pending"
+    nonisolated static let pendingAccountDeletionKey = "account_deletion_pending"
 
     // MARK: - Dependencies
 
@@ -152,9 +196,12 @@ public class AuthViewModel: ObservableObject {
     private let sessionStore: any AuthSessionStoring
     private let sessionManager: any AuthDataSessionManaging
     private let destinationClientFactory: @Sendable () -> any DataClientProtocol
+    private let publicClientFactory: @Sendable () -> any DataClientProtocol
     private let localClientFactory: @Sendable () -> any DataClientProtocol
+    private let newGuestClientFactory: (@Sendable () -> any DataClientProtocol)?
     private let guestMigration: GuestMigrationOperation
     private let presenceCleanup: @Sendable (String) async throws -> Void
+    private let localFreeze: @Sendable (String) async throws -> Void
 
     // MARK: - Initialization
 
@@ -170,9 +217,14 @@ public class AuthViewModel: ObservableObject {
             destinationClientFactory: {
                 CloudKitClient(containerIdentifier: "iCloud.com.sundeefundee.app")
             },
+            publicClientFactory: {
+                DataClientFactory.publicChallengeClient()
+            },
             localClientFactory: { LocalDataClient() },
+            newGuestClientFactory: { LocalDataClient(newLifecycle: true) },
             guestMigration: Self.defaultGuestMigration,
             presenceCleanup: Self.defaultPresenceCleanup,
+            localFreeze: Self.defaultLocalFreeze,
             restoreSessionOnInit: true
         )
     }
@@ -182,18 +234,26 @@ public class AuthViewModel: ObservableObject {
         sessionStore: any AuthSessionStoring,
         sessionManager: any AuthDataSessionManaging,
         destinationClientFactory: @escaping @Sendable () -> any DataClientProtocol,
+        publicClientFactory: @escaping @Sendable () -> any DataClientProtocol = {
+            DataClientFactory.publicChallengeClient()
+        },
         localClientFactory: @escaping @Sendable () -> any DataClientProtocol,
+        newGuestClientFactory: (@Sendable () -> any DataClientProtocol)? = nil,
         guestMigration: @escaping GuestMigrationOperation,
         presenceCleanup: @escaping @Sendable (String) async throws -> Void,
+        localFreeze: @escaping @Sendable (String) async throws -> Void = { _ in },
         restoreSessionOnInit: Bool
     ) {
         self.authClient = authClient
         self.sessionStore = sessionStore
         self.sessionManager = sessionManager
         self.destinationClientFactory = destinationClientFactory
+        self.publicClientFactory = publicClientFactory
         self.localClientFactory = localClientFactory
+        self.newGuestClientFactory = newGuestClientFactory
         self.guestMigration = guestMigration
         self.presenceCleanup = presenceCleanup
+        self.localFreeze = localFreeze
 
         if restoreSessionOnInit {
             Task { [weak self] in
@@ -206,10 +266,21 @@ public class AuthViewModel: ObservableObject {
 
     /// Signs in with Apple
     public func signInWithApple() async {
+        guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
+        if sessionStore.read(key: Self.pendingAccountDeletionKey) != nil {
+            errorMessage = "Account deletion is waiting to finish. "
+                + "Retry Delete Account from Settings."
+            return
+        }
+        if sessionStore.read(key: Self.pendingGuestMigrationKey) != nil,
+           loadPendingGuestMigration() == nil {
+            errorMessage = "Guest data recovery needs attention. Contact support before changing accounts."
+            return
+        }
         if loadPendingGuestMigration()?.phase == .deleting {
             errorMessage = "Account deletion is waiting to finish. "
                 + "Retry Delete Account from Settings."
@@ -222,6 +293,11 @@ public class AuthViewModel: ObservableObject {
 
         do {
             let result = try await authClient.signIn(scopes: [.fullName, .email])
+            if let pending = loadPendingGuestMigration(),
+               pending.destinationUserID != result.userID {
+                errorMessage = "Finish copying your guest data to the original Apple account before switching accounts."
+                return
+            }
             let destination = destinationClientFactory()
             let email = resolvedEmail(for: result)
             let name = await resolvedName(for: result, using: destination)
@@ -249,9 +325,10 @@ public class AuthViewModel: ObservableObject {
                     authLogger.info(
                         "✅ Migrated \(migrationResult.totalCount) guest records to CloudKit"
                     )
-                    try activateMigratedAccount(
+                    try await activateMigratedAccount(
                         marker,
                         destination: destination,
+                        source: migrationSource,
                         displayName: name
                     )
                 } catch {
@@ -268,6 +345,12 @@ public class AuthViewModel: ObservableObject {
                 try await saveUserToCloudKit(result, using: destination)
                 try persistAuthenticatedUserID(result.userID)
                 persistProfile(email: email, name: name)
+                await DataClientFactory.unfreezeQueueForNewAuthenticatedSession(
+                    ownerID: result.userID
+                )
+                try WorkoutSessionStore.reopenForNewSession(ownerID: result.userID)
+                try await PresenceLocalStore.reopenForNewSession(ownerID: result.userID)
+                SharedSnapshotStore.clearAccountSnapshots()
                 sessionManager.activate(
                     client: destination,
                     ownerID: result.userID
@@ -289,12 +372,32 @@ public class AuthViewModel: ObservableObject {
 
     /// Signs in as a guest (local-only, no CloudKit, no Apple auth)
     public func continueAsGuest() {
-        let localClient = localClientFactory()
+        guard !isLoading, sessionStore.read(key: Self.pendingAccountDeletionKey) == nil,
+              loadPendingGuestMigration()?.phase != .deleting else {
+            errorMessage = "Finish the pending account deletion before starting a guest session."
+            return
+        }
+        SharedSnapshotStore.clearAccountSnapshots()
+        let localClient: any DataClientProtocol
+        if let newGuestClientFactory {
+            do {
+                try WorkoutSessionStore.reopenForNewSession(ownerID: Self.guestUserID)
+            } catch {
+                errorMessage = "Local account storage could not be reopened. Please try again."
+                return
+            }
+            localClient = newGuestClientFactory()
+        } else {
+            localClient = localClientFactory()
+        }
         sessionManager.activate(
             client: localClient,
             ownerID: Self.guestUserID
         )
         Task {
+            if newGuestClientFactory != nil {
+                try? await PresenceLocalStore.reopenForNewSession(ownerID: Self.guestUserID)
+            }
             let store = PresenceLocalStore(ownerID: Self.guestUserID)
             try? await Self.migrateLegacyPresenceIfNeeded(
                 to: store,
@@ -336,7 +439,7 @@ public class AuthViewModel: ObservableObject {
     public func signOut() {
         Task {
             await authClient.signOut()
-            await resetState()
+            try? await resetState()
         }
     }
 
@@ -345,6 +448,7 @@ public class AuthViewModel: ObservableObject {
     /// This is a destructive operation that cannot be undone.
     /// Required for App Store compliance.
     public func deleteAccount() async {
+        guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -353,21 +457,10 @@ public class AuthViewModel: ObservableObject {
             if let pendingMigration = loadPendingGuestMigration() {
                 try await deletePendingGuestConversion(pendingMigration)
             } else {
-                let session = sessionManager.session
-                let deletingOwnerID = userID ?? session.ownerID
-
-                try await session.client.deleteAllData()
-                try await presenceCleanup(deletingOwnerID)
-
-                if !isGuest {
-                    let result = try await authClient.signIn(scopes: [])
-                    try await authClient.revokeToken(
-                        authorizationCode: result.authorizationCode
-                    )
-                }
+                try await deleteCurrentAccount()
             }
 
-            await resetState()
+            try await resetState(clearLifecycleMarkers: true)
         } catch {
             self.errorMessage = "We couldn't delete your account. Check your connection and try again."
         }
@@ -376,14 +469,17 @@ public class AuthViewModel: ObservableObject {
     // MARK: - Private Methods
 
     /// Resets the authentication state and clears stored credentials
-    private func resetState() async {
+    private func resetState(clearLifecycleMarkers: Bool = false) async throws {
         // Clear Keychain
-        _ = sessionStore.delete(key: KeychainHelper.userIDKey)
-        _ = sessionStore.delete(key: KeychainHelper.userEmailKey)
-        _ = sessionStore.delete(key: KeychainHelper.userNameKey)
-        _ = sessionStore.delete(key: "onboarding_complete")
+        for key in [KeychainHelper.userIDKey, KeychainHelper.userEmailKey,
+                    KeychainHelper.userNameKey, "onboarding_complete", "feature_tour_complete"] {
+            if sessionStore.read(key: key) != nil, !sessionStore.delete(key: key) {
+                throw AuthLifecycleError.credentialsCouldNotBeCleared
+            }
+        }
 
         await MainActor.run {
+            SharedSnapshotStore.clearAccountSnapshots()
             // Reset to CloudKit for the next sign-in
             sessionManager.activate(
                 client: destinationClientFactory(),
@@ -397,6 +493,16 @@ public class AuthViewModel: ObservableObject {
             errorMessage = nil
             needsOnboarding = false
         }
+
+        guard clearLifecycleMarkers else { return }
+        if sessionStore.read(key: Self.pendingGuestMigrationKey) != nil,
+           !sessionStore.delete(key: Self.pendingGuestMigrationKey) {
+            throw AuthLifecycleError.pendingMigrationCouldNotBeCleared
+        }
+        if sessionStore.read(key: Self.pendingAccountDeletionKey) != nil,
+           !sessionStore.delete(key: Self.pendingAccountDeletionKey) {
+            throw AuthLifecycleError.pendingDeletionCouldNotBeCleared
+        }
     }
 
     /// Restores a guest, signed-in, or interrupted guest-conversion session.
@@ -405,18 +511,36 @@ public class AuthViewModel: ObservableObject {
     /// interruption cannot activate the destination account before local data
     /// has finished migrating.
     func restoreSession() async {
+        if (sessionStore.read(key: Self.pendingAccountDeletionKey) != nil
+                && loadPendingAccountDeletion() == nil)
+            || (sessionStore.read(key: Self.pendingGuestMigrationKey) != nil
+                && loadPendingGuestMigration() == nil) {
+            SharedSnapshotStore.clearAccountSnapshots()
+            errorMessage = "An account recovery record could not be read. Contact support before changing accounts."
+            return
+        }
         if let pendingMigration = loadPendingGuestMigration() {
             switch pendingMigration.phase {
             case .migrating:
                 await resumePendingGuestMigration(pendingMigration)
             case .deleting:
-                keepGuestSession(
-                    source: localClientFactory(),
+                let source = localClientFactory()
+                keepGuestSession(source: source, ownerID: pendingMigration.sourceOwnerID)
+                await freezeClientForDeletion(
+                    source,
                     ownerID: pendingMigration.sourceOwnerID
+                )
+                await DataClientFactory.freezeAndPurgeQueue(
+                    ownerID: pendingMigration.destinationUserID
                 )
                 errorMessage = "Account deletion is waiting to finish. "
                     + "Retry Delete Account from Settings."
             }
+            return
+        }
+
+        if let pendingDeletion = loadPendingAccountDeletion() {
+            await restorePendingAccountDeletion(pendingDeletion)
             return
         }
 
@@ -426,6 +550,7 @@ public class AuthViewModel: ObservableObject {
             // Restore guest state and local data client if this was a guest session
             if userID == AuthViewModel.guestUserID {
                 isGuest = true
+                SharedSnapshotStore.clearAccountSnapshots()
                 sessionManager.activate(
                     client: localClientFactory(),
                     ownerID: Self.guestUserID
@@ -458,6 +583,7 @@ public class AuthViewModel: ObservableObject {
 
             // If userName wasn't in Keychain, try fetching from CloudKit
             let restoredClient = destinationClientFactory()
+            SharedSnapshotStore.clearAccountSnapshots()
             sessionManager.activate(client: restoredClient, ownerID: userID)
             if userName == nil || userName?.isEmpty == true {
                 if let cloudName = await fetchUserNameFromCloudKit(
@@ -478,11 +604,33 @@ public class AuthViewModel: ObservableObject {
         }
     }
 
+    private func restorePendingAccountDeletion(
+        _ marker: PendingAccountDeletion
+    ) async {
+        let client = marker.isGuest ? localClientFactory() : destinationClientFactory()
+        SharedSnapshotStore.clearAccountSnapshots()
+        sessionManager.activateFrozen(client: client, ownerID: marker.ownerID)
+        await freezeClientForDeletion(
+            sessionManager.session.client,
+            ownerID: marker.ownerID
+        )
+        userID = marker.ownerID
+        userEmail = nil
+        userName = marker.isGuest ? "Guest" : userName
+        isGuest = marker.isGuest
+        isAuthenticated = true
+        needsOnboarding = false
+        needsFeatureTour = false
+        errorMessage = "Account deletion is waiting to finish. "
+            + "Retry Delete Account from Settings."
+    }
+
     private func clearSignedInSession() async {
         _ = sessionStore.delete(key: KeychainHelper.userIDKey)
         _ = sessionStore.delete(key: KeychainHelper.userEmailKey)
         _ = sessionStore.delete(key: KeychainHelper.userNameKey)
         _ = sessionStore.delete(key: "onboarding_complete")
+        SharedSnapshotStore.clearAccountSnapshots()
         sessionManager.activate(
             client: destinationClientFactory(),
             ownerID: "signed-out"
@@ -493,6 +641,88 @@ public class AuthViewModel: ObservableObject {
         userEmail = nil
         userName = nil
         needsOnboarding = false
+    }
+
+    private func deleteCurrentAccount() async throws {
+        let initialSession = sessionManager.session
+        let marker = loadPendingAccountDeletion() ?? PendingAccountDeletion(
+            ownerID: userID ?? initialSession.ownerID,
+            isGuest: isGuest || (userID ?? initialSession.ownerID) == Self.guestUserID
+        )
+        guard !marker.ownerID.isEmpty, marker.ownerID != "signed-out" else {
+            throw DataError.invalidData(description: "Account deletion has no active owner.")
+        }
+        if loadPendingAccountDeletion() == nil {
+            try savePendingAccountDeletion(marker)
+        }
+
+        if sessionManager.session.ownerID != marker.ownerID {
+            let client = marker.isGuest ? localClientFactory() : destinationClientFactory()
+            sessionManager.activate(client: client, ownerID: marker.ownerID)
+        }
+        let accountSession = sessionManager.session
+        await freezeClientForDeletion(accountSession.client, ownerID: marker.ownerID)
+
+        let existingCredentialState: AppleCredentialState?
+        if marker.phase == .dataDeleted, !marker.isGuest {
+            existingCredentialState = try? await authClient.getCredentialState(
+                forUserID: marker.ownerID
+            )
+        } else {
+            existingCredentialState = nil
+        }
+        let alreadyRevoked = existingCredentialState == .revoked
+            || existingCredentialState == .notFound
+            || existingCredentialState == .transferred
+
+        var authorization: AppleAuthResult?
+        if !marker.isGuest, !alreadyRevoked {
+            let result = try await authClient.signIn(scopes: [])
+            guard result.userID == marker.ownerID else {
+                throw AuthLifecycleError.pendingAccountDidNotMatch
+            }
+            authorization = result
+        }
+
+        if marker.phase != .dataDeleted {
+            let cleanup = presenceCleanup
+            let freeze = localFreeze
+            try await AccountDeletionCoordinator(
+                ownerID: marker.ownerID,
+                accountClient: accountSession.client,
+                publicClient: publicClientFactory(),
+                clearLocalState: {
+                    try await cleanup(marker.ownerID)
+                },
+                freezeLocalState: {
+                    try await freeze(marker.ownerID)
+                }
+            ).deleteData()
+            try savePendingAccountDeletion(
+                marker.transitioning(to: .dataDeleted)
+            )
+        }
+
+        if let authorization {
+            try await authClient.revokeToken(
+                authorizationCode: authorization.authorizationCode
+            )
+        } else if !marker.isGuest, !alreadyRevoked {
+            throw AuthLifecycleError.pendingAccountDidNotMatch
+        }
+    }
+
+    private func freezeClientForDeletion(
+        _ client: any DataClientProtocol,
+        ownerID: String
+    ) async {
+        if let writeController = client as? any LifecycleWriteControlling {
+            await writeController.freezeWritesForLifecycle()
+        }
+        await DataClientFactory.freezeAndPurgeQueue(
+            client: client,
+            ownerID: ownerID
+        )
     }
 
     private func resumePendingGuestMigration(
@@ -513,6 +743,8 @@ public class AuthViewModel: ObservableObject {
             authLogger.info(
                 "Credential state check failed while resuming guest migration: \(error.localizedDescription)"
             )
+            errorMessage = "We couldn't verify your Apple sign-in. Your guest data is still on this device. Try again when connected."
+            return
         }
 
         let destination = destinationClientFactory()
@@ -527,9 +759,10 @@ public class AuthViewModel: ObservableObject {
             authLogger.info(
                 "✅ Resumed migration of \(migrationResult.totalCount) guest records to CloudKit"
             )
-            try activateMigratedAccount(
+            try await activateMigratedAccount(
                 marker,
                 destination: destination,
+                source: source,
                 displayName: marker.givenName
             )
             errorMessage = nil
@@ -549,28 +782,55 @@ public class AuthViewModel: ObservableObject {
         let deletingMarker = marker.transitioning(to: .deleting)
         try savePendingGuestMigration(deletingMarker)
 
+        let source = localClientFactory()
+        sessionManager.activate(
+            client: source,
+            ownerID: deletingMarker.sourceOwnerID
+        )
+        await freezeClientForDeletion(
+            sessionManager.session.client,
+            ownerID: deletingMarker.sourceOwnerID
+        )
+        let pendingDestination = destinationClientFactory()
+        await DataClientFactory.freezeAndPurgeQueue(
+            client: pendingDestination,
+            ownerID: deletingMarker.destinationUserID
+        )
+
         let result = try await authClient.signIn(scopes: [])
         guard result.userID == deletingMarker.destinationUserID else {
             throw AuthLifecycleError.pendingAccountDidNotMatch
         }
 
-        let activeSession = sessionManager.session
-        try await activeSession.client.deleteAllData()
-        try await presenceCleanup(activeSession.ownerID)
-
-        let pendingDestination = destinationClientFactory()
-        try await pendingDestination.deleteAllData()
-        try await presenceCleanup(deletingMarker.destinationUserID)
+        let cleanup = presenceCleanup
+        let freeze = localFreeze
+        let publicClient = publicClientFactory()
+        try await AccountDeletionCoordinator(
+            ownerID: deletingMarker.sourceOwnerID,
+            accountClient: sessionManager.session.client,
+            publicClient: publicClient,
+            clearLocalState: {
+                try await cleanup(deletingMarker.sourceOwnerID)
+            },
+            freezeLocalState: {
+                try await freeze(deletingMarker.sourceOwnerID)
+            }
+        ).deleteData()
+        try await AccountDeletionCoordinator(
+            ownerID: deletingMarker.destinationUserID,
+            accountClient: pendingDestination,
+            publicClient: publicClient,
+            clearLocalState: {
+                try await cleanup(deletingMarker.destinationUserID)
+            },
+            freezeLocalState: {
+                try await freeze(deletingMarker.destinationUserID)
+            }
+        ).deleteData()
 
         try await authClient.revokeToken(
             authorizationCode: result.authorizationCode
         )
-
-        guard sessionStore.delete(
-            key: Self.pendingGuestMigrationKey
-        ) else {
-            throw AuthLifecycleError.pendingMigrationCouldNotBeCleared
-        }
     }
 
     private func keepGuestSession(
@@ -677,16 +937,47 @@ public class AuthViewModel: ObservableObject {
         return try? decoder.decode(PendingGuestMigration.self, from: data)
     }
 
+    private func savePendingAccountDeletion(
+        _ marker: PendingAccountDeletion
+    ) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(marker)
+        guard let encoded = String(data: data, encoding: .utf8),
+              sessionStore.save(
+                key: Self.pendingAccountDeletionKey,
+                value: encoded
+              ) else {
+            throw AuthLifecycleError.pendingDeletionCouldNotBeSaved
+        }
+    }
+
+    private func loadPendingAccountDeletion() -> PendingAccountDeletion? {
+        guard let encoded = sessionStore.read(
+            key: Self.pendingAccountDeletionKey
+        ), let data = encoded.data(using: .utf8) else {
+            return nil
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(PendingAccountDeletion.self, from: data)
+    }
+
     private func activateMigratedAccount(
         _ marker: PendingGuestMigration,
         destination: any DataClientProtocol,
+        source: any DataClientProtocol,
         displayName: String?
-    ) throws {
+    ) async throws {
         try persistAuthenticatedUserID(marker.destinationUserID)
         persistProfile(email: marker.email, name: displayName)
+        await DataClientFactory.unfreezeQueueForNewAuthenticatedSession(
+            ownerID: marker.destinationUserID
+        )
         guard sessionStore.delete(key: Self.pendingGuestMigrationKey) else {
             throw AuthLifecycleError.pendingMigrationCouldNotBeCleared
         }
+        SharedSnapshotStore.clearAccountSnapshots()
         sessionManager.activate(
             client: destination,
             ownerID: marker.destinationUserID
@@ -695,6 +986,11 @@ public class AuthViewModel: ObservableObject {
             userID: marker.destinationUserID,
             email: marker.email,
             name: displayName
+        )
+        // Auth and its recovery marker have now committed. A retained cleanup
+        // snapshot is no longer needed; a crash here is also covered by deletion.
+        try await (source as? LocalDataClient)?.discardMigrationCleanupReceipt(
+            destinationID: marker.destinationUserID
         )
     }
 
@@ -766,24 +1062,37 @@ public class AuthViewModel: ObservableObject {
             ownerID: sourceOwnerID
         )
         let sourceWorkouts = WorkoutSessionStore.production(ownerID: sourceOwnerID)
-        try await sourceWorkouts.copy(to: WorkoutSessionStore.production(ownerID: destinationOwnerID))
         let result = try await GuestDataMigrator(
             source: source,
             destination: destination,
             sourcePresenceStore: sourcePresenceStore,
             sourcePresenceOwnerID: sourceOwnerID,
             destinationPresenceStore: destinationPresenceStore,
-            destinationPresenceOwnerID: destinationOwnerID
+            destinationPresenceOwnerID: destinationOwnerID,
+            sourceWorkoutSessionStore: sourceWorkouts,
+            destinationWorkoutSessionStore: WorkoutSessionStore.production(ownerID: destinationOwnerID),
+            destinationID: destinationOwnerID
         ).migrate()
-        try await sourceWorkouts.clear()
         return result
     }
 
     private nonisolated static func defaultPresenceCleanup(
         ownerID: String
     ) async throws {
-        try await PresenceLocalStore(ownerID: ownerID).clear(ownerID: ownerID)
-        try await WorkoutSessionStore.production(ownerID: ownerID).clear()
+        try await PresenceLocalStore(ownerID: ownerID).purge()
+        try await WorkoutSessionStore.production(ownerID: ownerID).purge()
+        try await LocalDataClient().discardMigrationCleanupReceipt(destinationID: ownerID)
+        let temporary = FileManager.default.temporaryDirectory
+        for url in try FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)
+        where url.lastPathComponent.hasPrefix("sundee-fundee-export-")
+            || url.lastPathComponent.hasPrefix("sundee-fundee-report-") {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private nonisolated static func defaultLocalFreeze(ownerID: String) async throws {
+        try await WorkoutSessionStore.production(ownerID: ownerID).freezeWrites()
+        try await PresenceLocalStore(ownerID: ownerID).freezeWrites()
     }
 
     private nonisolated static func migrateLegacyPresenceIfNeeded(
