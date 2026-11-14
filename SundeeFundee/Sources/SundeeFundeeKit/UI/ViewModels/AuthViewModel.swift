@@ -706,6 +706,7 @@ public class AuthViewModel: ObservableObject {
                 ownerID: marker.ownerID,
                 accountClient: accountSession.client,
                 publicClient: publicClientFactory(),
+                includePublicRecords: !marker.isGuest,
                 clearLocalState: {
                     try await cleanup(marker.ownerID)
                 },
@@ -836,6 +837,7 @@ public class AuthViewModel: ObservableObject {
             ownerID: deletingMarker.sourceOwnerID,
             accountClient: sessionManager.session.client,
             publicClient: publicClient,
+            includePublicRecords: false,
             clearLocalState: {
                 try await cleanup(deletingMarker.sourceOwnerID)
             },
