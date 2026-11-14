@@ -37,6 +37,7 @@ public struct AccountDeletionCoordinator: Sendable {
         guard !ownerID.isEmpty, ownerID != "signed-out" else {
             throw DataError.invalidData(description: "Account deletion has no active owner.")
         }
+        SharedSnapshotStore.freezeAccountSnapshots()
         if let writeController = accountClient as? any LifecycleWriteControlling {
             await writeController.freezeWritesForLifecycle()
         }
