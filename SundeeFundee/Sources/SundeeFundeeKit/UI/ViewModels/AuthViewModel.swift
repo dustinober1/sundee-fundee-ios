@@ -45,6 +45,7 @@ extension DataClientFactory: AuthDataSessionManaging {}
 private enum PendingGuestMigrationPhase: String, Codable, Sendable {
     case migrating
     case deleting
+    case dataDeleted
 }
 
 private struct PendingGuestMigration: Codable, Sendable {
@@ -282,7 +283,7 @@ public class AuthViewModel: ObservableObject {
             errorMessage = "Guest data recovery needs attention. Contact support before changing accounts."
             return
         }
-        if loadPendingGuestMigration()?.phase == .deleting {
+        if let pending = loadPendingGuestMigration(), pending.phase != .migrating {
             errorMessage = "Account deletion is waiting to finish. "
                 + "Retry Delete Account from Settings."
             return
@@ -375,7 +376,7 @@ public class AuthViewModel: ObservableObject {
     /// Signs in as a guest (local-only, no CloudKit, no Apple auth)
     public func continueAsGuest() {
         guard !isLoading, sessionStore.read(key: Self.pendingAccountDeletionKey) == nil,
-              loadPendingGuestMigration()?.phase != .deleting else {
+              loadPendingGuestMigration().map({ $0.phase == .migrating }) ?? true else {
             errorMessage = "Finish the pending account deletion before starting a guest session."
             return
         }
@@ -470,6 +471,10 @@ public class AuthViewModel: ObservableObject {
             }
 
             try await resetState(clearLifecycleMarkers: true)
+        } catch AppleRevocationError.trustedServiceRequired {
+            errorMessage = "Your app data was deleted, but Apple authorization still needs to be removed. "
+                + "Remove Sundee Fundee under Sign in with Apple in your Apple Account settings, "
+                + "then retry Delete Account here."
         } catch {
             self.errorMessage = "We couldn't delete your account. Check your connection and try again."
         }
@@ -533,7 +538,7 @@ public class AuthViewModel: ObservableObject {
             switch pendingMigration.phase {
             case .migrating:
                 await resumePendingGuestMigration(pendingMigration)
-            case .deleting:
+            case .deleting, .dataDeleted:
                 let source = localClientFactory()
                 keepGuestSession(source: source, ownerID: pendingMigration.sourceOwnerID)
                 await freezeClientForDeletion(
@@ -791,6 +796,16 @@ public class AuthViewModel: ObservableObject {
     private func deletePendingGuestConversion(
         _ marker: PendingGuestMigration
     ) async throws {
+        if marker.phase == .dataDeleted {
+            let state = try await authClient.getCredentialState(forUserID: marker.destinationUserID)
+            if state == .revoked || state == .notFound || state == .transferred { return }
+            let authorization = try await authClient.signIn(scopes: [])
+            guard authorization.userID == marker.destinationUserID else {
+                throw AuthLifecycleError.pendingAccountDidNotMatch
+            }
+            try await authClient.revokeToken(authorizationCode: authorization.authorizationCode)
+            return
+        }
         let deletingMarker = marker.transitioning(to: .deleting)
         try savePendingGuestMigration(deletingMarker)
 
@@ -840,6 +855,7 @@ public class AuthViewModel: ObservableObject {
             }
         ).deleteData()
 
+        try savePendingGuestMigration(deletingMarker.transitioning(to: .dataDeleted))
         try await authClient.revokeToken(
             authorizationCode: result.authorizationCode
         )
