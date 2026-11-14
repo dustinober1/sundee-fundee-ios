@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from project_parity import check, generate, PROJECT, ROOT
+from lifecycle_schema_parity import audit as lifecycle_schema_audit
 from verify_test_counts import counts
 
 
@@ -122,6 +123,11 @@ class ProjectParityTests(unittest.TestCase):
             (generated / relative).write_text("<Scheme version='1.7'/>")
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(check(root, generated), 1)
+
+
+class LifecycleSchemaParityTests(unittest.TestCase):
+    def test_checked_in_registry_matches_cloudkit_schema(self):
+        self.assertEqual(lifecycle_schema_audit(ROOT), [])
 
 
 class ToolchainTests(unittest.TestCase):
