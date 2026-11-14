@@ -45,6 +45,7 @@ public class ExportViewModel: ObservableObject {
     // MARK: - Dependencies
 
     private let service: DataExportService
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
 
     // MARK: - Initialization
 
@@ -80,6 +81,10 @@ public class ExportViewModel: ObservableObject {
 
         do {
             let data = await service.exportAll()
+            guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+                isExporting = false
+                return
+            }
             exportedData = data
             categoryCounts = data.categoryCounts
             exportSections = data.exportSections
@@ -97,6 +102,10 @@ public class ExportViewModel: ObservableObject {
 
         do {
             let data = await service.exportAll()
+            guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+                isExporting = false
+                return
+            }
             categoryCounts = data.categoryCounts
             exportSections = data.exportSections
         }
@@ -120,6 +129,11 @@ public class ExportViewModel: ObservableObject {
     /// - Returns: The file URL of the written JSON, or `nil` if no data is available
     ///   or encoding/writing fails.
     public func generateJSONFile() -> URL? {
+        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+            errorMessage = "Your account changed. Reopen Export My Data and try again."
+            exportedData = nil
+            return nil
+        }
         guard let data = exportedData else { return nil }
 
         do {
@@ -154,6 +168,10 @@ public class ExportViewModel: ObservableObject {
         defer { isGeneratingReport = false }
 
         let data = await service.exportAll()
+        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+            errorMessage = "Your account changed. Reopen Export My Data and try again."
+            return nil
+        }
         exportedData = data
         categoryCounts = data.categoryCounts
 
