@@ -50,17 +50,31 @@ private final class WorkoutSQLiteConnection: @unchecked Sendable {
 public actor WorkoutSessionStore: WorkoutSessionStoring {
     private let url: URL?
     private var lifecycleFence: FileLifecycleFence?
+    private let operationLock: NSRecursiveLock
     private var preMigrationFence: FileLifecycleFence?
     private var writesFrozen = false
     private var isPurged = false
     private var connection: WorkoutSQLiteConnection?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let beforeOpeningDatabase: (@Sendable () -> Void)?
 
     /// nil creates a disposable in-memory store, useful for injected clients.
     public init(url: URL? = nil) {
         self.url = url
-        lifecycleFence = url.map { FileLifecycleFence(dataURL: $0) }
+        let fence = url.map { FileLifecycleFence(dataURL: $0) }
+        lifecycleFence = fence
+        operationLock = fence?.operationLock ?? NSRecursiveLock()
+        beforeOpeningDatabase = nil
+    }
+
+    /// Fault-injection seam for a suspended file open; no production callback.
+    init(url: URL, beforeOpeningDatabase: @escaping @Sendable () -> Void) {
+        self.url = url
+        let fence = FileLifecycleFence(dataURL: url)
+        lifecycleFence = fence
+        operationLock = fence.operationLock
+        self.beforeOpeningDatabase = beforeOpeningDatabase
     }
 
     public static func production(ownerID: String) -> WorkoutSessionStore {
@@ -84,6 +98,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func save(_ checkpoint: WorkoutSessionCheckpoint) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try checkWrites()
         // A broken existing payload is evidence, not permission to replace it.
         _ = try load(id: checkpoint.workout.id)
@@ -93,16 +109,22 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func load(id: String) throws -> WorkoutSessionCheckpoint? {
-        try rows("SELECT payload FROM sessions WHERE id = ?", strings: [id]).first
+        operationLock.lock()
+        defer { operationLock.unlock() }
+        return try rows("SELECT payload FROM sessions WHERE id = ?", strings: [id]).first
     }
 
     public func recoverable() throws -> [WorkoutSessionCheckpoint] {
-        try rows("SELECT payload FROM sessions").filter {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+        return try rows("SELECT payload FROM sessions").filter {
             $0.workout.completedAt == nil || $0.needsSync
         }.sorted { $0.startedAt > $1.startedAt }
     }
 
     public func acknowledge(id: String, revision: String) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try checkWrites()
         // No await within the transaction: another store/connection also
         // cannot replace a newer revision between this read and write.
@@ -117,6 +139,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     /// once dispatch across retries/relaunch; ambiguous interrupted dispatch
     /// is not automatically repeated (it requires destination reconciliation).
     public func claimEffect(workoutID: String, key: String) throws -> Bool {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try checkWrites()
         try execute("INSERT OR IGNORE INTO effects (workout_id, effect_key) VALUES (?, ?)",
                     strings: [workoutID, key])
@@ -124,6 +148,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func clear() throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try checkWrites()
         try transaction {
             try execute("DELETE FROM sessions")
@@ -140,6 +166,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     /// Invalidates all old handles before removing account files. Purge must
     /// also work for a corrupt/future-schema database without decoding it.
     public func purge() throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try lifecycleFence?.freeze()
         isPurged = true
         connection = nil
@@ -156,6 +184,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func freezeWrites() throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         if !writesFrozen { preMigrationFence = lifecycleFence }
         try lifecycleFence?.freeze()
         if let url { lifecycleFence = FileLifecycleFence(dataURL: url) }
@@ -163,6 +193,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     func resumeWritesAfterMigrationFailure() throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         guard !isPurged else { throw DataError.lifecycleFrozen }
         if let previous = preMigrationFence, let frozen = lifecycleFence {
             try previous.restoreAfterMigrationFailure(frozenBy: frozen)
@@ -186,6 +218,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func importAndVerify(_ expected: WorkoutSessionStoreSnapshot) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try importRecords(expected)
         let actual = try snapshot()
         let actualByID = Dictionary(uniqueKeysWithValues: actual.checkpoints.map { ($0.workout.id, $0) })
@@ -196,6 +230,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public func snapshot() throws -> WorkoutSessionStoreSnapshot {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         let checkpoints = try rows("SELECT payload FROM sessions ORDER BY id")
         let prepared = try statement("SELECT workout_id, effect_key FROM effects ORDER BY workout_id, effect_key")
         var claims = Set<WorkoutEffectClaim>()
@@ -245,6 +281,8 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     private func importRecords(_ snapshot: WorkoutSessionStoreSnapshot) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try transaction {
             for checkpoint in snapshot.checkpoints {
                 if let existing = try load(id: checkpoint.workout.id) {
@@ -266,6 +304,7 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
         guard !isPurged else { throw DataError.lifecycleFrozen }
         try lifecycleFence?.check(readOnly: true)
         if let connection { return connection.handle }
+        beforeOpeningDatabase?()
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true,
