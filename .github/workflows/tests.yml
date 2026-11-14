@@ -183,7 +183,7 @@ jobs:
         if: always()
         run: |
           python3 scripts/ci/verify_test_counts.py "$RUNNER_TEMP/ios-tests.log" \
-            --min-xctest "$MIN_IOS_TESTS"
+            --min-xctest "$MIN_IOS_TESTS" --min-swift-testing "$MIN_SWIFT_TESTING"
 
       - name: Upload iOS evidence
         if: always()
