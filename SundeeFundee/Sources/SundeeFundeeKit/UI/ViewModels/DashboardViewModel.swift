@@ -44,6 +44,7 @@ public class DashboardViewModel: ObservableObject {
 
     private let healthClient: HealthClientProtocol
     private let dataClient: DataClientProtocol
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
     private var hasRequestedHealthAuth = false
     private var hasTrackedFirstWorkoutPrompt = false
     private var cachedCyclePhase: CyclePhase?
@@ -616,7 +617,8 @@ public class DashboardViewModel: ObservableObject {
         let workoutTitle = nextWorkout ?? action.title
         let rec = decision.kind.rawValue
         let guidance = decision.subtitle
-        SharedSnapshotStore.writeNextWorkout(
+        SharedSnapshotStore.withSession(snapshotSessionToken) {
+            SharedSnapshotStore.writeNextWorkout(
             NextWorkoutSnapshot(
                 workoutName: workoutTitle,
                 recommendationRaw: rec,
@@ -624,7 +626,8 @@ public class DashboardViewModel: ObservableObject {
                 scheduledDate: now,
                 capturedAt: now
             )
-        )
+            )
+        }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "NextWorkoutWidget")
         #endif
