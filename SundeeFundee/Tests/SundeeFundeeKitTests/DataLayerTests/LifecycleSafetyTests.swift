@@ -3,6 +3,40 @@ import XCTest
 @testable import SundeeFundeeKit
 
 final class LifecycleSafetyTests: XCTestCase {
+    @MainActor
+    func testNewSnapshotProducerCannotPublishAfterDeletion() async throws {
+        let previous = SharedSnapshotStore.defaults
+        let suite = "LifecycleSnapshots.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        SharedSnapshotStore.defaults = defaults
+        defer {
+            SharedSnapshotStore.defaults = previous
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try await AccountDeletionCoordinator(
+            ownerID: "guest_local", accountClient: MockCloudKitClient(),
+            publicClient: MockCloudKitClient(), includePublicRecords: false
+        ).deleteData()
+        let newToken = SharedSnapshotStore.sessionToken
+        SharedSnapshotStore.withSession(newToken) {
+            SharedSnapshotStore.writeCycle(CyclePhaseSnapshot(
+                phaseRaw: "luteal", cycleDay: 22, capturedAt: Date(), isSharkWeek: false))
+        }
+        XCTAssertNil(SharedSnapshotStore.readCycle(),
+                     "A new service must not publish while deletion is pending")
+        SharedSnapshotStore.beginAccountSession()
+        SharedSnapshotStore.withSession(newToken) {
+            SharedSnapshotStore.writeCycle(CyclePhaseSnapshot(
+                phaseRaw: "stale", cycleDay: 1, capturedAt: Date(), isSharkWeek: false))
+        }
+        XCTAssertNil(SharedSnapshotStore.readCycle(), "Reopening cannot revive a stale producer")
+        SharedSnapshotStore.withSession(SharedSnapshotStore.sessionToken) {
+            SharedSnapshotStore.writeCycle(CyclePhaseSnapshot(
+                phaseRaw: nil, cycleDay: nil, capturedAt: Date(), isSharkWeek: false))
+        }
+        XCTAssertNotNil(SharedSnapshotStore.readCycle())
+    }
+
     func testCoachProfileLocalNumericCompatibilityDoesNotDiscardFractionalAverage() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
