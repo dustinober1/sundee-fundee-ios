@@ -211,6 +211,7 @@ public struct RecordLifecycleDescriptor: Sendable {
     public let exportPolicy: RecordLifecycleExportPolicy
     public let deletionPolicy: RecordLifecycleDeletionPolicy
     public let essentialFields: [String]
+    public let exportOmittedFields: Set<String>
 
     private let validatePayload: @Sendable (LifecycleRecord) throws -> Void
 
@@ -225,6 +226,7 @@ public struct RecordLifecycleDescriptor: Sendable {
         exportPolicy: RecordLifecycleExportPolicy = .include,
         deletionPolicy: RecordLifecycleDeletionPolicy = .privateAccount,
         essentialFields: [String],
+        exportOmittedFields: Set<String> = [],
         model: Model.Type
     ) {
         self.id = id
@@ -237,6 +239,7 @@ public struct RecordLifecycleDescriptor: Sendable {
         self.exportPolicy = exportPolicy
         self.deletionPolicy = deletionPolicy
         self.essentialFields = essentialFields
+        self.exportOmittedFields = exportOmittedFields
         self.validatePayload = { record in
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
@@ -338,7 +341,8 @@ public enum RecordLifecycleRegistry {
         typed("workout-completion-check-in", "Workout completion check-ins", "WorkoutCompletionCheckIn", ["id", "workoutID", "soreness", "pain"], WorkoutCompletionCheckInRecord.self),
         typed("growth-event", "Product activity events", "GrowthEvent", ["id", "name", "dateCreated"], GrowthEvent.self),
         typed("coach-plan-feedback", "Coach feedback", "CoachPlanFeedback", ["id", "ratingRaw", "surface"], CoachPlanFeedbackRecord.self),
-        typed("accountability-pod", "Accountability pods", AccountabilityPod.recordType, ["id", "creatorID", "name", "members"], AccountabilityPod.self),
+        typed("accountability-pod", "Accountability pods", AccountabilityPod.recordType, ["id", "creatorID", "name", "members"], AccountabilityPod.self,
+              exportOmittedFields: ["inviteCode"]),
         typed("pod-encouragement", "Pod encouragements", PodEncouragement.recordType, ["id", "podID", "senderID", "nudgeTypeRaw"], PodEncouragement.self),
         typed("coach-profile", "Coach profile", "CoachProfile", ["id", "totalWorkoutsObserved"], CoachProfile.self),
         typed("workout-completion-memory", "Workout coaching memories", "WorkoutCompletionMemory", ["id", "workoutID", "exerciseNames"], WorkoutCompletionMemory.self),
@@ -431,6 +435,7 @@ public enum RecordLifecycleRegistry {
         _ essentialFields: [String],
         _ model: Model.Type,
         aliases: [RecordLifecycleAlias] = [],
+        exportOmittedFields: Set<String> = [],
         ownerScope: RecordLifecycleOwnerScope = .privateAccount,
         migrationPolicy: RecordLifecycleMigrationPolicy = .copy,
         exportPolicy: RecordLifecycleExportPolicy = .include,
@@ -446,6 +451,7 @@ public enum RecordLifecycleRegistry {
             exportPolicy: exportPolicy,
             deletionPolicy: deletionPolicy,
             essentialFields: essentialFields,
+            exportOmittedFields: exportOmittedFields,
             model: model
         )
     }
