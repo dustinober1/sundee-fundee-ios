@@ -21,14 +21,20 @@ struct AuthViewModelTests {
             try? FileManager.default.removeItem(at: root)
             UserDefaults(suiteName: queueSuite)?.removePersistentDomain(forName: queueSuite)
         }
-        let journalURL = root.appendingPathComponent("workout.sqlite")
-        let presenceURL = root.appendingPathComponent("presence.json")
-        let journal = WorkoutSessionStore(url: journalURL)
-        let presence = PresenceLocalStore(fileURL: presenceURL, ownerID: owner)
+        let journal = WorkoutSessionStore.production(ownerID: owner, storageRoot: root)
+        let presence = PresenceLocalStore(ownerID: owner, baseDirectoryURL: root)
         _ = try await journal.claimEffect(workoutID: "retained-workout", key: "completion")
         let record = DailyPresenceRecord(dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
-                                        firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400))
+                                         firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400))
         _ = try await presence.save(record, ownerID: owner)
+        let storedFiles = try #require(
+            FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+                .compactMap { $0 as? URL }
+        )
+        let journalURL = try #require(storedFiles.first { $0.pathExtension == "sqlite" })
+        let presenceURL = try #require(
+            storedFiles.first { $0.lastPathComponent == "daily-presence.json" }
+        )
         let journalBytes = try Data(contentsOf: journalURL)
         let presenceBytes = try Data(contentsOf: presenceURL)
         let store = TestAuthSessionStore()
@@ -43,9 +49,10 @@ struct AuthViewModelTests {
             nativeCredentialClient: AppleAuthClient { _, completion in completion(nativeState, nil) })
         let remote = MockCloudKitClient()
         try await remote.save(makeWorkout(), recordType: "Workout")
-        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: remote)
         func composition() -> AuthViewModel {
-            AuthViewModel(
+            // Rebuild the real factory too, as a fresh process would after relaunch.
+            let manager = DataClientFactory(client: remote, ownerID: "signed-out")
+            return AuthViewModel(
                 authClient: auth, sessionStore: store, sessionManager: manager,
                 destinationClientFactory: { remote }, publicClientFactory: { MockCloudKitClient() },
                 localClientFactory: { remote },
@@ -57,8 +64,9 @@ struct AuthViewModelTests {
                 },
                 localFreeze: { requestedOwner in
                     #expect(requestedOwner == owner)
-                    try await WorkoutSessionStore(url: journalURL).freezeWrites()
-                    try await PresenceLocalStore(fileURL: presenceURL, ownerID: owner).freezeWrites()
+                    try await AuthViewModel.defaultLocalFreeze(
+                        ownerID: requestedOwner, storageRoot: root
+                    )
                 },
                 restoreSessionOnInit: false)
         }
@@ -71,7 +79,10 @@ struct AuthViewModelTests {
             #expect(store.read(key: KeychainHelper.userIDKey) == owner)
             #expect(viewModel.isAuthenticated)
             #expect(viewModel.errorMessage != nil)
-            for writer in [journal, WorkoutSessionStore(url: journalURL)] {
+            for writer in [
+                journal,
+                WorkoutSessionStore.production(ownerID: owner, storageRoot: root)
+            ] {
                 do {
                     _ = try await writer.claimEffect(workoutID: "late-workout", key: "completion")
                     Issue.record("Old and freshly constructed journal writers must remain fenced")
@@ -79,7 +90,10 @@ struct AuthViewModelTests {
                     // Cancellation/failure does not authorize local reactivation.
                 }
             }
-            for writer in [presence, PresenceLocalStore(fileURL: presenceURL, ownerID: owner)] {
+            for writer in [
+                presence,
+                PresenceLocalStore(ownerID: owner, baseDirectoryURL: root)
+            ] {
                 do {
                     _ = try await writer.save(record, ownerID: owner)
                     Issue.record("Old and freshly constructed presence writers must remain fenced")
