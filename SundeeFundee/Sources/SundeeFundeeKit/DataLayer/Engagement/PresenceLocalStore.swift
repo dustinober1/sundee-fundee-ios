@@ -243,8 +243,10 @@ private actor PresenceCacheCoordinator {
         try FileManager.default.removeItem(at: legacyURL)
     }
 
-    func freeze(fileURL: URL) throws {
+    @discardableResult
+    func freeze(fileURL: URL) throws -> FileLifecycleFence {
         try FileLifecycleFence(dataURL: fileURL).freeze()
+        return FileLifecycleFence(dataURL: fileURL)
     }
 
     func purge(fileURL: URL) throws {
@@ -256,6 +258,14 @@ private actor PresenceCacheCoordinator {
 
     func reopen(fileURL: URL) throws {
         try FileLifecycleFence(dataURL: fileURL).reopen()
+    }
+
+    func resumeMigration(previous: FileLifecycleFence, frozen: FileLifecycleFence) throws {
+        try previous.restoreAfterMigrationFailure(frozenBy: frozen)
+    }
+
+    func recoverMigrationPreparation(fileURL: URL) throws {
+        try FileLifecycleFence(dataURL: fileURL).recoverInterruptedMigrationPreparation()
     }
 
     private func envelope(from fileURL: URL, ownerID: String) throws -> PresenceCacheEnvelope {
@@ -310,6 +320,7 @@ public actor PresenceLocalStore: PresenceLocalStoring {
     public let ownerID: String
     private let fileURL: URL
     private let lifecycleFence: FileLifecycleFence
+    private var migrationFreeze: FileLifecycleFence?
 
     public init(
         ownerID: String,
@@ -337,7 +348,13 @@ public actor PresenceLocalStore: PresenceLocalStoring {
     }
 
     public func freezeWrites() async throws {
-        try await PresenceCacheCoordinator.shared.freeze(fileURL: fileURL)
+        migrationFreeze = try await PresenceCacheCoordinator.shared.freeze(fileURL: fileURL)
+    }
+
+    func resumeWritesAfterMigrationFailure() async throws {
+        guard let frozen = migrationFreeze else { return }
+        try await PresenceCacheCoordinator.shared.resumeMigration(previous: lifecycleFence, frozen: frozen)
+        migrationFreeze = nil
     }
 
     public func purge() async throws {
@@ -346,6 +363,11 @@ public actor PresenceLocalStore: PresenceLocalStoring {
 
     public static func reopenForNewSession(ownerID: String) async throws {
         try await PresenceCacheCoordinator.shared.reopen(fileURL: storageURL(ownerID: ownerID))
+    }
+
+    static func recoverInterruptedMigrationPreparation(ownerID: String) async throws {
+        try await PresenceCacheCoordinator.shared.recoverMigrationPreparation(
+            fileURL: storageURL(ownerID: ownerID))
     }
 
     public func load(ownerID: String) async throws -> [DailyPresenceRecord] {
