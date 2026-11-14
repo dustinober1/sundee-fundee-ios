@@ -138,7 +138,13 @@ public enum PlateauDetector {
         for (exerciseName, exerciseRecords) in grouped {
             guard exerciseRecords.count >= minimumAttempts else { continue }
 
-            let sorted = exerciseRecords.sorted { $0.date < $1.date }
+            let displayUnit = exerciseRecords.max { $0.date < $1.date }?.unit ?? .lbs
+            let sorted = exerciseRecords.map {
+                OneRepMaxRecord(id: $0.id, exerciseName: $0.exerciseName,
+                                weight: $0.unit == displayUnit ? $0.weight :
+                                    WeightQuantity(value: $0.weight, unit: $0.unit).value(in: displayUnit),
+                                unit: displayUnit, date: $0.date)
+            }.sorted { $0.date < $1.date }
 
             let recent = Array(sorted.suffix(recentWindow))
             guard recent.count >= minimumAttempts else { continue }
@@ -227,7 +233,8 @@ public enum PlateauDetector {
     ) -> [PlateauAlert] {
         let calendar = Calendar.current
         let cutoffDate = calendar.date(byAdding: .weekOfYear, value: -windowWeeks, to: Date()) ?? Date()
-        let recentWorkouts = workouts.filter { $0.date >= cutoffDate && $0.isComplete }
+        let recentWorkouts = workouts.compactMap { $0.converted(to: .lbs) }
+            .filter { $0.date >= cutoffDate && $0.isComplete }
 
         guard recentWorkouts.count >= 2 else { return [] }
 
@@ -350,7 +357,8 @@ public enum PlateauDetector {
         guard let first = records.first, let last = records.last else { return 0 }
         let weeks = Calendar.current.dateComponents([.day], from: first.date, to: last.date).day.map { Double($0) / 7.0 } ?? 0
         guard weeks > 0 else { return 0 }
-        return (last.weight - first.weight) / weeks
+        return (WeightQuantity(value: last.weight, unit: last.unit).value(in: .lbs) -
+                WeightQuantity(value: first.weight, unit: first.unit).value(in: .lbs)) / weeks
     }
 
     // MARK: - Recommendations
