@@ -726,6 +726,7 @@ public class AuthViewModel: ObservableObject {
         _ client: any DataClientProtocol,
         ownerID: String
     ) async {
+        SharedSnapshotStore.clear()
         if let writeController = client as? any LifecycleWriteControlling {
             await writeController.freezeWritesForLifecycle()
         }
@@ -1096,7 +1097,8 @@ public class AuthViewModel: ObservableObject {
         let temporary = FileManager.default.temporaryDirectory
         for url in try FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)
         where url.lastPathComponent.hasPrefix("sundee-fundee-export-")
-            || url.lastPathComponent.hasPrefix("sundee-fundee-report-") {
+            || url.lastPathComponent.hasPrefix("sundee-fundee-report-")
+            || (url.lastPathComponent.hasPrefix("training-summary-") && url.pathExtension == "pdf") {
             try FileManager.default.removeItem(at: url)
         }
     }
