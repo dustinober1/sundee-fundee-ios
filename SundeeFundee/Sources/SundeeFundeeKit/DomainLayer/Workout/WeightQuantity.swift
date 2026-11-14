@@ -24,3 +24,26 @@ public struct WeightQuantity: Sendable, Equatable {
         return (value(in: unit) / increment).rounded() * increment
     }
 }
+
+/// External resistance is distinct from the athlete's body mass.
+public enum MovementLoad: Sendable, Equatable {
+    case external(WeightQuantity)
+    case bodyweight
+    case unloaded
+}
+
+/// Equipment rounding is expressed in the selected equipment/display unit.
+public struct WeightIncrement: Sendable, Equatable {
+    public let value: Double
+    public let unit: WeightUnit
+
+    public init(value: Double, unit: WeightUnit) {
+        precondition(value.isFinite && value > 0)
+        self.value = value
+        self.unit = unit
+    }
+
+    public static func standard(for unit: WeightUnit) -> Self {
+        Self(value: unit == .kg ? 2.5 : 5, unit: unit)
+    }
+}
