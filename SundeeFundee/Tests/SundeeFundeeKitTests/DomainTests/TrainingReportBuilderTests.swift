@@ -661,7 +661,7 @@ final class TrainingReportBuilderTests: XCTestCase {
         XCTAssertEqual(report.sessionSummary, [
             "2 training sessions were logged between June 1, 2026 and June 29, 2026 — "
                 + "an average of 0.5 per week.",
-            "Total training volume over this period was 2,000 (weight lifted × repetitions).",
+            "Total training volume over this period was 2,000 lb × reps (weight lifted × repetitions; confirmed units only).",
             "1 new maximum-lift record was logged.",
         ])
     }
