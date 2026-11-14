@@ -10,22 +10,34 @@ private let localLogger = Logger(subsystem: "com.sundeefundee.app", category: "L
 // Implements the same DataClientProtocol as CloudKitClient so all ViewModels
 // work without modification. Data survives app restarts but stays on-device only.
 
-public actor LocalDataClient: @preconcurrency DataClientProtocol {
+public actor LocalDataClient: @preconcurrency DataClientProtocol, PersistedRecordTypeListing, LifecycleWriteControlling, GuestMigrationJournalStoring {
     // MARK: - Properties
 
     private let userDefaults: UserDefaults
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let keyPrefix = "local_data_"
+    private let lifecycleFreezeKey = "guest_local_data_lifecycle_frozen"
+    private let lifecycleGenerationKey = "guest_local_data_lifecycle_generation"
+    private let migrationReceiptKey = "guest_migration_cleanup_receipt"
+    private let lifecycleGeneration: String
+    private var isLifecycleFrozen: Bool
 
     // MARK: - Initialization
 
-    public init(userDefaults: UserDefaults = .standard) {
+    public init(userDefaults: UserDefaults = .standard, newLifecycle: Bool = false) {
         self.userDefaults = userDefaults
+        if newLifecycle {
+            userDefaults.set(UUID().uuidString, forKey: lifecycleGenerationKey)
+            userDefaults.removeObject(forKey: lifecycleFreezeKey)
+            userDefaults.removeObject(forKey: migrationReceiptKey)
+        }
+        self.lifecycleGeneration = userDefaults.string(forKey: lifecycleGenerationKey) ?? ""
         self.encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         self.decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        self.isLifecycleFrozen = userDefaults.bool(forKey: lifecycleFreezeKey)
     }
 
     // MARK: - DataClientProtocol
@@ -69,6 +81,7 @@ public actor LocalDataClient: @preconcurrency DataClientProtocol {
         _ records: [T],
         recordType: String
     ) async throws where T: Encodable & Sendable {
+        try checkWritesAllowed()
         guard !records.isEmpty else { return }
 
         var existing = load(recordType: recordType)
@@ -98,6 +111,7 @@ public actor LocalDataClient: @preconcurrency DataClientProtocol {
         recordIDs: [CKRecord.ID],
         recordType: String
     ) async throws {
+        try checkWritesAllowed()
         let idsToDelete = Set(recordIDs.map { $0.recordName })
         var existing = load(recordType: recordType)
         existing.removeAll { record in
@@ -109,6 +123,68 @@ public actor LocalDataClient: @preconcurrency DataClientProtocol {
 
     public func deleteAllData() async throws {
         clearAll()
+        userDefaults.removeObject(forKey: migrationReceiptKey)
+    }
+
+    public func migrationCleanupReceipt() async throws -> GuestMigrationCleanupReceipt? {
+        guard userDefaults.object(forKey: migrationReceiptKey) != nil else { return nil }
+        guard let data = userDefaults.data(forKey: migrationReceiptKey) else {
+            throw DataError.invalidData(description: "Unreadable migration cleanup receipt.")
+        }
+        return try decoder.decode(GuestMigrationCleanupReceipt.self, from: data)
+    }
+
+    public func saveMigrationCleanupReceipt(_ receipt: GuestMigrationCleanupReceipt) async throws {
+        let data = try encoder.encode(receipt)
+        userDefaults.set(data, forKey: migrationReceiptKey)
+        guard userDefaults.data(forKey: migrationReceiptKey) == data else {
+            throw DataError.invalidData(description: "Migration cleanup receipt could not be persisted.")
+        }
+    }
+
+    public func clearMigratedRecords() async throws { clearAll() }
+
+    public func discardMigrationCleanupReceipt(destinationID: String) async throws {
+        guard let receipt = try await migrationCleanupReceipt(),
+              receipt.destinationID == destinationID else { return }
+        userDefaults.removeObject(forKey: migrationReceiptKey)
+    }
+
+    public func persistedRecordTypeNames() async -> Set<String> {
+        Set(
+            userDefaults.dictionaryRepresentation().keys
+                .filter { $0.hasPrefix(keyPrefix) }
+                .map { String($0.dropFirst(keyPrefix.count)) }
+        )
+    }
+
+    public func freezeWritesForLifecycle() async {
+        isLifecycleFrozen = true
+        userDefaults.set(true, forKey: lifecycleFreezeKey)
+    }
+
+    public func resumeWritesAfterLifecycleFailure() async {
+        isLifecycleFrozen = false
+        userDefaults.removeObject(forKey: lifecycleFreezeKey)
+    }
+
+    private func checkWritesAllowed() throws {
+        guard !isLifecycleFrozen,
+              !userDefaults.bool(forKey: lifecycleFreezeKey),
+              lifecycleGeneration == (userDefaults.string(forKey: lifecycleGenerationKey) ?? "") else {
+            throw DataError.lifecycleFrozen
+        }
+    }
+
+    /// Unlike ordinary UI reads, lifecycle reads must fail closed on any
+    /// unreadable category or record. Skipping it could authorize source loss.
+    public func fetchRawRecords(recordType: String) async throws -> [LifecycleRecord] {
+        let key = storageKey(for: recordType)
+        guard userDefaults.object(forKey: key) != nil else { return [] }
+        guard let data = userDefaults.data(forKey: key) else {
+            throw DataError.invalidData(description: "Unreadable guest category: \(recordType)")
+        }
+        return try decoder.decode([LifecycleRecord].self, from: data)
     }
 
     // MARK: - Helpers
@@ -138,6 +214,7 @@ public actor LocalDataClient: @preconcurrency DataClientProtocol {
         _ jsonRecords: [Data],
         recordType: String
     ) async throws {
+        try checkWritesAllowed()
         guard !jsonRecords.isEmpty else { return }
         // For local client, parse each JSON record and a dictionary and save
         for jsonData in jsonRecords {
