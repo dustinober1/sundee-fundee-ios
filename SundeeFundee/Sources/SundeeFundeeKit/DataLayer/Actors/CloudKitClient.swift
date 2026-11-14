@@ -88,6 +88,29 @@ public final class CloudKitClient: DataClientProtocol, @unchecked Sendable {
 
     // MARK: - DataClientProtocol
 
+    /// Lifecycle reads never skip an undecodable record or failed page.
+    public func fetchRawRecords(recordType: String) async throws -> [LifecycleRecord] {
+        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
+        do {
+            var (matches, cursor) = try await database.records(matching: query)
+            var records: [LifecycleRecord] = []
+            while true {
+                for (_, result) in matches {
+                    let record = try result.get()
+                    let decoded: LifecycleRecord = try decodeFromCKRecord(record)
+                    records.append(decoded)
+                }
+                guard let next = cursor else { return records }
+                (matches, cursor) = try await database.records(continuingMatchFrom: next)
+            }
+        } catch {
+            if isQueryableError(error) {
+                throw DataError.schemaNotDeployed(recordType: recordType, detail: error.localizedDescription)
+            }
+            throw error
+        }
+    }
+
     /// Fetches records of the specified type matching the given predicate.
     public func fetch<T>(
         recordType: String,
@@ -397,6 +420,9 @@ public final class CloudKitClient: DataClientProtocol, @unchecked Sendable {
         do {
             _ = try await database.deleteRecordZone(withID: .default)
         } catch {
+            // Repeating an acknowledged/interrupted deletion is safe.
+            if let error = error as? CKError,
+               error.code == .zoneNotFound || error.code == .unknownItem { return }
             throw mapCKError(error, recordID: nil)
         }
     }
