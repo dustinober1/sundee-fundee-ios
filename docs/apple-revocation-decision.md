@@ -92,8 +92,11 @@ as revocation.
 After data cleanup, production retains `dataDeleted` intent and explains manual
 removal of Sundee Fundee under Apple Account → Sign in with Apple. Retry checks
 credential state: `.revoked`/`.notFound` can finish local credential cleanup;
-`.authorized`, `.transferred` or lookup failure cannot independently prove
-revocation. Apple settings/device propagation still need real-device validation.
+`.authorized`, `.transferred`, lookup failure or unsupported future native states
+cannot independently prove revocation. Unsupported native states throw a lookup
+failure rather than becoming `.notFound`; see the
+[native-state audit](phase-2-native-credential-audit.md) for failure-first adapter
+and deletion-composition evidence. Apple settings/device propagation still need real-device validation.
 Do not advertise SF-004 or the release as complete on this basis.
 
 ## Sources
