@@ -169,4 +169,67 @@ final class SyncQueueStuckTests: XCTestCase {
         let backedOffReplayCount = await client.saveFromJSONCallCount
         XCTAssertEqual(backedOffReplayCount, firstReplayCount)
     }
+
+    @MainActor
+    func testAccountDeletionFreezesAndPurgesLiveAndPersistedQueues() async throws {
+        let suiteName = "Test.AccountDeletion.Queue.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let store = SyncQueueStore(userDefaults: UserDefaults(suiteName: suiteName)!)
+        let stuckID = UUID()
+        await store.append(
+            PendingMutation(
+                id: stuckID,
+                recordType: "Workout",
+                operation: .save,
+                encodedData: Data("{}".utf8)
+            )
+        )
+        await store.moveToStuck(ids: [stuckID])
+        await store.append(
+            PendingMutation(
+                recordType: "Injury",
+                operation: .save,
+                encodedData: Data("{}".utf8)
+            )
+        )
+        let queue = SyncQueue(
+            wrapping: FailingClient(),
+            store: store,
+            monitor: NetworkMonitor()
+        )
+        let coordinator = AccountDeletionCoordinator(
+            ownerID: "account-queue-test",
+            accountClient: queue,
+            publicClient: MockCloudKitClient()
+        )
+
+        try await coordinator.deleteData()
+
+        let livePendingCount = await queue.pendingCount
+        let liveStuck = await queue.stuckMutations
+        let liveFrozen = await store.isFrozen
+        XCTAssertEqual(livePendingCount, 0)
+        XCTAssertTrue(liveStuck.isEmpty)
+        XCTAssertTrue(liveFrozen)
+
+        let relaunchedStore = SyncQueueStore(userDefaults: UserDefaults(suiteName: suiteName)!)
+        let restoredPendingCount = await relaunchedStore.pendingCount
+        let restoredStuck = await relaunchedStore.allStuckMutations()
+        let restoredFrozen = await relaunchedStore.isFrozen
+        XCTAssertEqual(restoredPendingCount, 0)
+        XCTAssertTrue(restoredStuck.isEmpty)
+        XCTAssertTrue(restoredFrozen)
+        XCTAssertTrue(relaunchedStore.lifecycleFrozenAtInitialization)
+
+        do {
+            try await queue.save(
+                [TestRecord(id: "late", name: "Must not replay")],
+                recordType: "Workout"
+            )
+            XCTFail("A deleted account queue must reject new writes")
+        } catch {
+            XCTAssertTrue(error is SyncQueueError)
+        }
+    }
 }
