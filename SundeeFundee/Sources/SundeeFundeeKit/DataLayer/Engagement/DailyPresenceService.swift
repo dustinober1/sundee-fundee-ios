@@ -295,7 +295,7 @@ public actor DailyPresenceService {
         }
         guard let dataError = error as? DataError else { return false }
         switch dataError {
-        case .permissionDenied, .invalidData, .schemaNotDeployed:
+        case .permissionDenied, .invalidData, .schemaNotDeployed, .lifecycleFrozen:
             return true
         case .recordNotFound, .networkError:
             return false
