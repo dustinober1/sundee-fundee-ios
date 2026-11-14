@@ -542,6 +542,10 @@ struct NewWorkoutView: View {
             ScrollView {
                 VStack(spacing: AppTheme.Spacing.lg) {
                     // Coach Plan option
+                    Picker("Load unit", selection: $viewModel.weightUnit) {
+                        Text("Pounds").tag(WeightUnit.lbs)
+                        Text("Kilograms").tag(WeightUnit.kg)
+                    }
                     Button {
                         pendingCloseAfterAIDismiss = false
                         showingAIWorkout = true
@@ -844,7 +848,7 @@ struct NewWorkoutView: View {
 
                         HStack {
                             TextField("0", text: Binding(
-                                get: { config.weight > 0 ? "\(Int(config.weight))" : "" },
+                                get: { config.weight > 0 ? String(config.weight) : "" },
                                 set: { viewModel.setWeight(at: index, value: Double($0) ?? 0) }
                             ))
                             #if os(iOS)
@@ -857,7 +861,7 @@ struct NewWorkoutView: View {
                             .background(AppTheme.Background.cream.opacity(0.5))
                             .cornerRadius(AppTheme.CornerRadius.small)
 
-                            Text("lb")
+                            Text(viewModel.weightUnit.rawValue)
                                 .font(AppTheme.Typography.labelMedium)
                                 .foregroundColor(AppTheme.Text.secondary)
                         }
@@ -965,6 +969,14 @@ struct ExerciseConfig: Identifiable {
 @available(iOS 18.0, macOS 15.0, watchOS 11.0, *)
 @MainActor
 class NewWorkoutViewModel: ObservableObject {
+    @Published var weightUnit: WeightUnit = .lbs {
+        didSet {
+            guard oldValue != weightUnit else { return }
+            for index in exercises.indices {
+                exercises[index].weight = WeightQuantity(value: exercises[index].weight, unit: oldValue).value(in: weightUnit)
+            }
+        }
+    }
     @Published var workoutName: String = ""
     @Published var exercises: [ExerciseConfig] = []
     @Published var notes: String = ""
@@ -1091,7 +1103,8 @@ class NewWorkoutViewModel: ObservableObject {
                     grouping: grouping
                 )
             },
-            notes: notes.isEmpty ? nil : notes
+            notes: notes.isEmpty ? nil : notes,
+            weightUnit: weightUnit
         )
 
         do {
@@ -1144,12 +1157,16 @@ class WorkoutsListViewModel: ObservableObject {
 
     private let dataClient: DataClientProtocol
     private let healthClient: HealthClientProtocol
+    private let sourceSession: DataClientFactory.Session?
 
     init(
-        dataClient: DataClientProtocol = DataClientFactory.shared.client,
+        dataClient: DataClientProtocol? = nil,
         healthClient: HealthClientProtocol = HealthClientFactory.shared.client
     ) {
-        self.dataClient = dataClient
+        let session = dataClient == nil ? DataClientFactory.shared.session : nil
+        sourceSession = session
+        guard let client = dataClient ?? session?.client else { preconditionFailure("Missing data client") }
+        self.dataClient = client
         self.healthClient = healthClient
     }
 
@@ -1277,14 +1294,16 @@ class WorkoutsListViewModel: ObservableObject {
                     )
                 },
                 notes: original.notes,
-                kind: original.kind
+                kind: original.kind,
+                weightUnit: original.weightUnit
             )
 
             try await dataClient.save(newWorkout, recordType: "Workout")
             return ActiveWorkoutSessionViewModel(
                 workout: newWorkout,
                 dataClient: dataClient,
-                healthClient: healthClient
+                healthClient: healthClient,
+                session: sourceSession
             )
         } catch {
             errorMessage = "We couldn't restart that workout. Open it again and try once more."
