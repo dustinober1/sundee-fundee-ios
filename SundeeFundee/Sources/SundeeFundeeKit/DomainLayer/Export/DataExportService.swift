@@ -142,10 +142,15 @@ public struct DataExportService: Sendable {
         var sources: [ExportedRecordSource] = []
         for storageName in sourceNames {
             do {
-                let records = try await dataClient.fetchRawRecords(
+                let storedRecords = try await dataClient.fetchRawRecords(
                     recordType: storageName
                 )
-                let valid = records.allSatisfy { (try? descriptor.validate($0)) != nil }
+                let valid = storedRecords.allSatisfy { (try? descriptor.validate($0)) != nil }
+                let records = storedRecords.map { record in
+                    LifecycleRecord(id: record.id, fields: record.fields.filter {
+                        !descriptor.exportOmittedFields.contains($0.key)
+                    })
+                }
                 sources.append(
                     ExportedRecordSource(
                         storageName: storageName,
@@ -179,7 +184,11 @@ public struct DataExportService: Sendable {
             reason: failed
                 ? "One or more registered storage sources could not be read."
                 : nil,
-            sources: sources
+            sources: sources,
+            fieldSemantics: descriptor.exportOmittedFields.isEmpty
+                ? "Field names and stored values are preserved from the app's record model."
+                : "Stored values are preserved except access secrets: "
+                    + descriptor.exportOmittedFields.sorted().joined(separator: ", ") + " are omitted."
         )
     }
 
