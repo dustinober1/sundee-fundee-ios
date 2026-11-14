@@ -151,7 +151,8 @@ public enum ChartDataAggregator {
     public static func strengthProgression(
         from records: [OneRepMaxRecord],
         timeRange: TimeRange,
-        referenceDate: Date = Date()
+        referenceDate: Date = Date(),
+        unit: WeightUnit? = nil
     ) -> [StrengthDataPoint] {
         let cutoff = timeRange.startDate(relativeTo: referenceDate)
 
@@ -160,8 +161,9 @@ public enum ChartDataAggregator {
             .map { StrengthDataPoint(
                 date: $0.date,
                 exerciseName: $0.exerciseName,
-                weight: $0.weight,
-                unit: $0.unit
+                weight: unit == nil || unit == $0.unit ? $0.weight :
+                    WeightQuantity(value: $0.weight, unit: $0.unit).value(in: unit ?? $0.unit),
+                unit: unit ?? $0.unit
             ) 
             }
             .sorted { $0.date < $1.date }
@@ -195,6 +197,7 @@ public enum ChartDataAggregator {
         var weekMap: [Date: (volume: Double, count: Int)] = [:]
 
         for workout in completed {
+            guard let workout = workout.converted(to: .lbs) else { continue }
             guard let completedAt = workout.completedAt else { continue }
             let weekStart = calendar.date(
                 from: calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: completedAt)
@@ -240,6 +243,7 @@ public enum ChartDataAggregator {
         var weekMap: [Date: Int] = [:]
 
         for workout in completed {
+            guard let workout = workout.converted(to: .lbs) else { continue }
             guard let completedAt = workout.completedAt else { continue }
             let weekStart = calendar.date(
                 from: calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: completedAt)
