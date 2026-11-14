@@ -44,22 +44,80 @@ public struct ExportView: View {
 
     private var dataCategoriesSection: some View {
         Section("Your Data") {
-            ForEach(categoryItems, id: \.name) { item in
+            if viewModel.failedSectionCount > 0 {
+                Label {
+                    VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
+                        Text("This export is incomplete")
+                            .font(AppTheme.Typography.labelLarge)
+                        Text("\(viewModel.failedSectionCount) data "
+                            + (viewModel.failedSectionCount == 1 ? "section could not" : "sections could not")
+                            + " be read. Retry before exporting to try again.")
+                            .font(AppTheme.Typography.bodySmall)
+                    }
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(AppTheme.Semantic.error)
+                }
+
+                Button {
+                    Task { await viewModel.retryFailedSections() }
+                } label: {
+                    HStack {
+                        Text("Retry Failed Sections")
+                        Spacer()
+                        if viewModel.isExporting {
+                            ProgressView()
+                                .accessibilityLabel("Retrying export")
+                        }
+                    }
+                }
+                .disabled(viewModel.isExporting)
+            }
+
+            ForEach(viewModel.exportSections) { section in
                 HStack {
-                    Label(item.name, systemImage: item.icon)
+                    Label(section.displayName, systemImage: "doc.text")
                         .foregroundColor(AppTheme.Text.primary)
 
                     Spacer()
 
-                    Text("\(viewModel.categoryCounts[item.name] ?? 0)")
-                        .font(AppTheme.Typography.monoMedium)
+                    VStack(alignment: .trailing, spacing: AppTheme.Spacing.xs) {
+                        Text("\(section.recordCount)")
+                            .font(AppTheme.Typography.monoMedium)
+                            .foregroundColor(AppTheme.Text.primary)
+                        Text(statusTitle(for: section.status))
+                            .font(AppTheme.Typography.bodySmall)
+                            .foregroundColor(statusColor(for: section.status))
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(section.reason ?? statusTitle(for: section.status))
+            }
+
+            if viewModel.exportSections.isEmpty && viewModel.isExporting {
+                HStack {
+                    ProgressView()
+                    Text("Checking your data…")
+                        .font(AppTheme.Typography.bodySmall)
                         .foregroundColor(AppTheme.Text.secondary)
-                        .padding(.horizontal, AppTheme.Spacing.sm)
-                        .padding(.vertical, AppTheme.Spacing.xs)
-                        .background(AppTheme.Background.cream)
-                        .cornerRadius(AppTheme.CornerRadius.small)
                 }
             }
+        }
+    }
+
+    private func statusTitle(for status: ExportSectionStatus) -> String {
+        switch status {
+        case .complete: "Complete"
+        case .empty: "No records"
+        case .failed: "Couldn’t load"
+        case .notApplicable: "Not included"
+        }
+    }
+
+    private func statusColor(for status: ExportSectionStatus) -> Color {
+        switch status {
+        case .failed: AppTheme.Semantic.error
+        case .complete, .empty, .notApplicable: AppTheme.Text.secondary
         }
     }
 
@@ -172,25 +230,3 @@ private struct ShareFileURL: Identifiable {
     let url: URL
 }
 #endif
-
-// MARK: - Category Display Items
-
-/// Maps category names from ExportedData.categoryCounts to display icons.
-private struct CategoryDisplayItem {
-    let name: String
-    let icon: String
-}
-
-private let categoryItems: [CategoryDisplayItem] = [
-    CategoryDisplayItem(name: "Workouts", icon: "dumbbell"),
-    CategoryDisplayItem(name: "One Rep Maxes", icon: "trophy"),
-    CategoryDisplayItem(name: "Completed Workouts", icon: "checkmark.circle"),
-    CategoryDisplayItem(name: "Cycle Phases", icon: "calendar"),
-    CategoryDisplayItem(name: "Cycle Settings", icon: "slider.horizontal.3"),
-    CategoryDisplayItem(name: "Benchmarks", icon: "chart.bar"),
-    CategoryDisplayItem(name: "Injuries", icon: "bandage"),
-    CategoryDisplayItem(name: "Pain Logs", icon: "waveform.path.ecg"),
-    CategoryDisplayItem(name: "Celebrations", icon: "party.popper"),
-    CategoryDisplayItem(name: "Programs", icon: "list.clipboard"),
-    CategoryDisplayItem(name: "Weekly Plans", icon: "calendar.badge.clock")
-]
