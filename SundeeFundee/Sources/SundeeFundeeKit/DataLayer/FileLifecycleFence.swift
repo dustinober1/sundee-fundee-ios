@@ -31,6 +31,24 @@ struct FileLifecycleFence: Sendable {
         try write("active:\(UUID().uuidString)")
     }
 
+    /// Caller must have a pending migration, no deletion intent and no cleanup
+    /// receipt. Without that evidence a frozen namespace must stay frozen.
+    func recoverInterruptedMigrationPreparation() throws {
+        try check(readOnly: true)
+        if generation.hasPrefix("frozen:") { try reopen() }
+    }
+
+    /// Roll back only our own pre-cleanup migration freeze. Restoring the
+    /// previous generation lets existing guest workout services continue.
+    /// A later freeze (especially deletion) must never be undone.
+    func restoreAfterMigrationFailure(frozenBy expected: FileLifecycleFence) throws {
+        guard expected.url == url, expected.generation.hasPrefix("frozen:") else {
+            throw DataError.lifecycleFrozen
+        }
+        try expected.check(readOnly: true)
+        try write(generation)
+    }
+
     private func write(_ value: String) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true,
