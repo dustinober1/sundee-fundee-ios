@@ -37,7 +37,8 @@ public enum StartingWeightCalibrationService {
         experienceLevel: ExperienceLevel,
         unit: WeightUnit = .lbs,
         recentWorkouts: [Workout] = [],
-        effortLogs: [WorkoutEffortLog] = []
+        effortLogs: [WorkoutEffortLog] = [],
+        increment: WeightIncrement? = nil
     ) -> [StartingWeightSuggestion] {
         workout.exercises.map {
             suggestion(
@@ -46,7 +47,8 @@ public enum StartingWeightCalibrationService {
                 experienceLevel: experienceLevel,
                 unit: unit,
                 recentWorkouts: recentWorkouts,
-                effortLogs: effortLogs
+                effortLogs: effortLogs,
+                increment: increment
             )
         }
     }
@@ -57,7 +59,8 @@ public enum StartingWeightCalibrationService {
         experienceLevel: ExperienceLevel,
         unit: WeightUnit = .lbs,
         recentWorkouts: [Workout] = [],
-        effortLogs: [WorkoutEffortLog] = []
+        effortLogs: [WorkoutEffortLog] = [],
+        increment: WeightIncrement? = nil
     ) -> StartingWeightSuggestion {
         if exercise.bodyweight > 0 || isBodyweightExercise(exercise.name) {
             return StartingWeightSuggestion(
@@ -111,10 +114,12 @@ public enum StartingWeightCalibrationService {
             isOverload = false
         }
 
+        let rounding = increment ?? .standard(for: unit)
+        let rounded = WeightQuantity(value: base, unit: unit)
+            .roundedValue(in: rounding.unit, increment: rounding.value)
         return StartingWeightSuggestion(
             exerciseName: exercise.name,
-            suggestedWeight: isOverload ? base : WeightQuantity(value: base, unit: unit)
-                .roundedValue(in: unit, increment: 5),
+            suggestedWeight: isOverload ? base : WeightQuantity(value: rounded, unit: rounding.unit).value(in: unit),
             unit: unit,
             confidence: baseConfidence,
             reason: reason,
