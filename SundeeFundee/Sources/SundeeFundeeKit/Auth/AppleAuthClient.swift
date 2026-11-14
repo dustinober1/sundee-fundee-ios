@@ -215,7 +215,10 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
         case .revoked: return .revoked
         case .notFound: return .notFound
         case .transferred: return .transferred
-        @unknown default: return .notFound
+        @unknown default:
+            // An unsupported state is not evidence that authorization was removed.
+            // In particular, deletion retries must retain their durable intent.
+            throw AuthError.credentialStateCheckFailed(underlying: nil)
         }
     }
 
