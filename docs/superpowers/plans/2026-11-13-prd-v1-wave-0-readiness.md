@@ -24,7 +24,7 @@ This plan does not authorize App Store upload, submission, production CloudKit s
 
 | PRD item | Finding at `cb83b08e` | Wave 0 action |
 |---|---|---|
-| SF-005 — iOS CI | The workflow now has nonzero test-count floors. `ReminderServiceTests.swift` exists at its current package path and is referenced by the checked-in project. The workflow does not regenerate XcodeGen output and compare for drift; XcodeGen is available locally at 2.46.0, but is not pinned in the project configuration. | Run package and iOS simulator tests on this checkout. Verify actual executed counts and root cause of any failure. Add a reproducible project-drift check and pin/document the generator version before calling this closed. |
+| SF-005 — iOS CI | Initial filename-only inspection was insufficient: isolated regeneration confirmed that the project still resolved `ReminderServiceTests.swift` under the old `DomainTests` group and omitted four test/support files. | Repaired the generated project, added strict isolated parity checks and regression fixtures, and pinned Xcode/XcodeGen. Candidate-level CI and executed iOS evidence remain required. |
 | SF-001 — unit-safe weights | Starting-weight calibration is present, but this alone does not demonstrate unit safety end to end. Active-workout starter logic still contains a hard-coded pounds-to-kilograms conversion, and starter rounding is fixed at five units. | Trace stored and computed quantities from max records through calibration, workout sets, Coach/Today, widgets, Watch and export. Add characterization fixtures before designing the canonical type. |
 | SF-002 — durable completion | `finishWorkout` catches the primary workout-save error but continues into downstream effects and eventually sets `isComplete = true`. | Add failure-injection tests proving the session remains recoverable and no success effects fire before durable save. |
 | SF-003 — guest migration | Migration still uses a manual list. Its enrolled-program fetch/save key is `"EnrolledProgram"` while app paths also use `"EnrolledProgramRecord"`. This requires confirming actual persisted legacy names before changing behavior. | Inventory record types and legacy names. Add all-record fixtures and source/destination parity tests before replacing the list. |
@@ -50,6 +50,20 @@ These findings are source review, not proof of production impact. Recheck line r
 - **Package:** `cd SundeeFundee && swift test` passed. XCTest reported **1,086 tests, 0 failures**; Swift Testing reported **255 tests across 35 suites, passed**. Some UserDefaults/App Intents tests are intentionally skipped on the macOS SwiftPM host because it lacks the required bundle identity.
 - **iOS simulator:** not executed. `xcodebuild test` exited 70 before test discovery because installed CoreSimulator **1174.9.2** is older than the version required by Xcode **27.2 / build 27B52** (**1174.21.0**). No matching simulator destination was available.
 - **Status:** package baseline passes; SF-005 remains open pending a compatible Xcode/Simulator run (locally or in CI). This is an environment blocker, not an app-test failure.
+
+#### Phase 0 execution — 2026-11-13
+
+See [Phase 0 gate runbook and inherited-commit review](../../phase-0-release-gate.md).
+
+- Added exact Xcode 26.3/build 17C529 and checksum-pinned XcodeGen 2.46.0 configuration; CI uses `macos-15` and iOS 26.2/iPhone 17 Pro.
+- Repaired the stale reminder-test path and four omitted test/support source references. Isolated generation matches the repaired project and committed shared schemes. The strict working-tree check still correctly rejects the owner's pre-existing Watch scheme modification.
+- Nine gate regression tests pass, covering added/moved sources, scheme drift, wrong generator, missing/zero/truncated/below-floor test logs, and missing pinned Xcode.
+- Package suite with coverage passed: **1,093 XCTest + 255 Swift Testing tests**. The aggregate-count gate accepted the real log; coverage JSON is valid.
+- Local-only CloudKit schema check passed. Workflow YAML parsed successfully.
+- Generic simulator Release app build and Debug test-bundle build passed on local Xcode 27.2 after a platform-only fix for two watchOS-unavailable segmented picker modifiers in inherited `fb4bd3f8`.
+- An attempted Release `build-for-testing` correctly failed because Release package modules are not built with `-enable-testing`; verification now separates Release app build from Debug test-bundle build, matching the CI workflow.
+- User authorized a local iOS simulator runtime download to unblock actual test execution. Download/install and executed test evidence are pending; no GitHub workflow was dispatched, no branch pushed, and no production service changed.
+- Reviewed all six inherited commits and documented release-acceptance risks; no inherited history or unrelated working-tree changes were rewritten.
 
 ### 0.2 Draft and review architecture decisions
 
@@ -113,4 +127,4 @@ This is a dependency order, not a release-date commitment.
 - [ ] XcodeGen version and generated-project drift strategy are agreed; project generation is verified from a clean checkout.
 - [ ] First regression tests exist for SF-001, SF-002 and SF-003 before their production fixes begin.
 - [ ] The six pre-existing local commits and the two carried-over uncommitted entries have an explicit disposition before push/PR.
-- [ ] No production schema change, App Store upload or submission occurs without separate authorization.
+- [x] No production schema change, App Store upload or submission occurs without separate authorization.
