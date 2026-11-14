@@ -4,6 +4,13 @@ import os.log
 
 private let factoryLogger = Logger(subsystem: "com.sundeefundee.app", category: "DataClient")
 
+private final class DataSessionLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+    var isValid: Bool { lock.withLock { valid } }
+    func invalidate() { lock.withLock { valid = false } }
+}
+
 // MARK: - DataClientFactory
 //
 // Singleton that holds the active data client and immutable owner identity for
@@ -44,6 +51,7 @@ public final class DataClientFactory: @unchecked Sendable {
     private var _client: any DataClientProtocol
     private var _ownerID = "signed-out"
     private var _generation: UInt64 = 0
+    private var lease = DataSessionLease()
 
     /// Shared for the factory's lifetime rather than one per `activate()` call,
     /// so switching accounts doesn't spin up a new `NWPathMonitor` each time.
@@ -83,19 +91,39 @@ public final class DataClientFactory: @unchecked Sendable {
         attachDiagnostics(wrapped)
     }
 
+    /// Installs an account session with replay disabled before the queue's
+    /// connectivity listener can run. Used when resuming interrupted deletion.
+    public func activateFrozen(client: any DataClientProtocol, ownerID: String) {
+        let wrapped = install(client: client, ownerID: ownerID, initiallyFrozen: true)
+        attachDiagnostics(wrapped)
+    }
+
     /// The one path through which `_client`/`_ownerID`/`_generation` change.
     /// Returns the wrapped client so callers act on the value they just
     /// installed rather than re-reading `_client` outside the lock — that
     /// unlocked re-read was a data race this class's `@unchecked Sendable`
     /// conformity hides from the compiler.
-    private func install(client: any DataClientProtocol, ownerID: String) -> any DataClientProtocol {
-        let wrapped = Self.wrapForSync(client, ownerID: ownerID, monitor: networkMonitor)
-        lock.withLock {
+    private func install(
+        client: any DataClientProtocol,
+        ownerID: String,
+        initiallyFrozen: Bool = false
+    ) -> any DataClientProtocol {
+        return lock.withLock {
+            lease.invalidate()
+            let nextLease = DataSessionLease()
+            let wrapped = Self.wrapForSync(
+                client,
+                ownerID: ownerID,
+                monitor: networkMonitor,
+                initiallyFrozen: initiallyFrozen,
+                sessionIsCurrent: { nextLease.isValid }
+            )
+            lease = nextLease
             _client = wrapped
             _ownerID = ownerID
             _generation &+= 1
+            return wrapped
         }
-        return wrapped
     }
 
     private func attachDiagnostics(_ wrapped: any DataClientProtocol) {
@@ -126,12 +154,44 @@ public final class DataClientFactory: @unchecked Sendable {
     static func wrapForSync(
         _ client: any DataClientProtocol,
         ownerID: String,
-        monitor: NetworkMonitor
+        monitor: NetworkMonitor,
+        initiallyFrozen: Bool = false,
+        sessionIsCurrent: @escaping @Sendable () -> Bool = { true }
     ) -> any DataClientProtocol {
         guard !(client is LocalDataClient) else { return client }
         let suiteName = syncQueueSuiteName(for: ownerID)
+        let store = SyncQueueStore(
+            userDefaults: UserDefaults(suiteName: suiteName) ?? .standard,
+            initiallyFrozen: initiallyFrozen
+        )
+        return SyncQueue(wrapping: client, store: store, monitor: monitor,
+                         sessionIsCurrent: sessionIsCurrent)
+    }
+
+    public static func freezeAndPurgeQueue(ownerID: String) async {
+        let suiteName = syncQueueSuiteName(for: ownerID)
         let store = SyncQueueStore(userDefaults: UserDefaults(suiteName: suiteName) ?? .standard)
-        return SyncQueue(wrapping: client, store: store, monitor: monitor)
+        await store.freezeAndPurge()
+    }
+
+    /// Freezes the live queue instance when available, then persists the same
+    /// barrier in the owner's queue suite. The live instance must be stopped
+    /// too; freezing only a newly constructed store would leave it replaying.
+    public static func freezeAndPurgeQueue(
+        client: any DataClientProtocol,
+        ownerID: String
+    ) async {
+        if let queue = client as? SyncQueue {
+            await queue.freezeAndPurge()
+        } else {
+            await freezeAndPurgeQueue(ownerID: ownerID)
+        }
+    }
+
+    public static func unfreezeQueueForNewAuthenticatedSession(ownerID: String) async {
+        let suiteName = syncQueueSuiteName(for: ownerID)
+        let store = SyncQueueStore(userDefaults: UserDefaults(suiteName: suiteName) ?? .standard)
+        await store.unfreezeForNewAuthenticatedSession()
     }
 
     /// The app's iCloud container, declared once so the private boot client
