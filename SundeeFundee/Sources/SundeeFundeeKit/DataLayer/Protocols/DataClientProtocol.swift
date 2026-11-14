@@ -15,6 +15,7 @@ public enum DataError: Error, LocalizedError, Sendable {
     case permissionDenied
     case invalidData(description: String)
     case schemaNotDeployed(recordType: String, detail: String)
+    case lifecycleFrozen
 
     public var errorDescription: String? {
         switch self {
@@ -31,6 +32,8 @@ public enum DataError: Error, LocalizedError, Sendable {
             return "Invalid data: \(description)"
         case .schemaNotDeployed(let recordType, _):
             return "'\(recordType)' data is not available yet. Please ensure iCloud is set up."
+        case .lifecycleFrozen:
+            return "This account's data is being migrated or deleted. Try again when that finishes."
         }
     }
 
@@ -46,6 +49,8 @@ public enum DataError: Error, LocalizedError, Sendable {
             return "Contact support if this issue persists."
         case .schemaNotDeployed:
             return "Sign in to iCloud and ensure the app has access. If the problem persists, the data may need to sync."
+        case .lifecycleFrozen:
+            return "Finish or cancel the pending account operation before making changes."
         }
     }
 }
@@ -79,6 +84,11 @@ public protocol DataClientProtocol: Sendable {
         predicate: NSPredicate,
         sortDescriptors: [NSSortDescriptor]?
     ) async throws -> [T] where T: Decodable & Sendable
+
+    /// Fetches records without discarding the CloudKit record name. Lifecycle
+    /// operations use this API so records without an `id` model property remain
+    /// stable across migration, export, and deletion.
+    func fetchRawRecords(recordType: String) async throws -> [LifecycleRecord]
 
     /// Saves records to CloudKit.
     ///
@@ -124,9 +134,35 @@ public protocol DataClientProtocol: Sendable {
     ) async throws
 }
 
+/// Optional inventory exposed by stores that can enumerate their persisted
+/// record-type keys. Migration uses it to refuse clearing unknown local data.
+public protocol PersistedRecordTypeListing: Sendable {
+    func persistedRecordTypeNames() async -> Set<String>
+}
+
+/// Write gate used while a local owner store is being migrated or deleted.
+public protocol LifecycleWriteControlling: Sendable {
+    func freezeWritesForLifecycle() async
+    func resumeWritesAfterLifecycleFailure() async
+}
+
 // MARK: - Default Implementations
 
 extension DataClientProtocol {
+    public func fetchRawRecords(recordType: String) async throws -> [LifecycleRecord] {
+        try await fetchAll(recordType: recordType)
+    }
+
+    public func saveRawRecords(
+        _ records: [LifecycleRecord],
+        recordType: String
+    ) async throws {
+        try await saveFromJSON(
+            records.map { try $0.encodedRecord() },
+            recordType: recordType
+        )
+    }
+
     /// Fetches all records of the specified type.
     public func fetchAll<T>(
         recordType: String,
