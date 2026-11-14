@@ -1,15 +1,15 @@
-# PRD v1.0 Wave 0 — Architecture Decision Proposals
+# PRD v1.0 Wave 0 — Architecture Decisions
 
 **Date:** 2026-11-13  
-**Status:** Proposed; requires product/engineering review before implementation  
+**Status:** Accepted contracts; ADR-03 storage-engine selection remains deferred
 **Scope:** SF-001/002/003/004/008/009/010 and the shared contracts they depend on  
 **Constraints:** Swift 6, CloudKit-only sync backend, no external packages, backwards-compatible production data, no unapproved production schema changes.
 
-These proposals establish boundaries and acceptance tests, not final source signatures. No shared model or persistence contract should change until the relevant decision is accepted and recorded.
+These decisions establish boundaries and acceptance tests, not final source signatures. The product owner approved the recommendations in conversation on 2026-11-13. Acceptance authorizes incremental implementation, not production schema changes, release, or App Store submission.
 
 ## ADR-01 — Canonical weight representation
 
-**Status:** Proposed  
+**Status:** Accepted — 2026-11-13, product-owner approval in conversation
 **Decision owner:** Product owner + engineering  
 **Related requirements:** SF-001, SF-020, SF-025
 
@@ -17,9 +17,9 @@ These proposals establish boundaries and acceptance tests, not final source sign
 
 Weights currently travel through records and workout flows as numeric values paired with `WeightUnit` in some places, and as bare values in others. Conversion and rounding are not consistently owned by a single boundary. A display-unit change must not change the physical load represented by a saved record.
 
-### Proposed decision
+### Decision
 
-1. Add a typed physical quantity for strength loads. Its canonical stored/computed magnitude is kilograms; input and display units are explicit metadata or boundary parameters, never inferred from a number or field name.
+1. Add a typed `WeightQuantity` for strength loads using a `Double` canonical kilogram magnitude; input and display units are explicit metadata or boundary parameters, never inferred from a number or field name.
 2. Keep historical values readable with their existing `WeightUnit`. Introduce a deterministic legacy adapter; do not rewrite existing CloudKit records as part of ordinary reads.
 3. Convert to the requested display/equipment unit at presentation or prescription boundaries. Apply the selected equipment increment only after conversion.
 4. Model bodyweight and unloaded movements explicitly rather than encoding them as arbitrary zero or bodyweight-derived external load.
@@ -48,7 +48,7 @@ Weights currently travel through records and workout flows as numeric values pai
 
 ## ADR-02 — Canonical record lifecycle registry
 
-**Status:** Proposed  
+**Status:** Accepted — 2026-11-13, product-owner approval in conversation
 **Decision owner:** Engineering + data/privacy owner  
 **Related requirements:** SF-003, SF-004, SF-010, SF-022
 
@@ -56,9 +56,9 @@ Weights currently travel through records and workout flows as numeric values pai
 
 Migration, export, deletion, privacy inventory and tests each need to know which user records exist. Their inventories can diverge. Record type strings are part of CloudKit compatibility and cannot be casually renamed.
 
-### Proposed decision
+### Decision
 
-1. Define a versioned, typed registry as the canonical inventory of persistable user data.
+1. Define a static, compile-time, versioned typed registry as the canonical inventory of persistable user data.
 2. Each descriptor records a stable internal type ID, canonical CloudKit storage name, supported legacy aliases, schema version, owner scope, and explicit migration/export/deletion policy.
 3. Migration, export, account deletion, test fixture generation and completeness checks consume this registry rather than maintaining independent record lists.
 4. Preserve deployed CloudKit storage names. Aliases are read/migration compatibility metadata; they do not trigger a CloudKit record-type rename.
@@ -88,7 +88,7 @@ Migration, export, deletion, privacy inventory and tests each need to know which
 
 ## ADR-03 — Durable local save and CloudKit synchronization contract
 
-**Status:** Proposed; storage-engine choice deferred  
+**Status:** Contract accepted — 2026-11-13, product-owner approval in conversation; storage-engine choice deferred
 **Decision owner:** Engineering + product owner  
 **Related requirements:** SF-002, SF-004, SF-008, SF-009, SF-024
 
@@ -96,7 +96,7 @@ Migration, export, deletion, privacy inventory and tests each need to know which
 
 An active workout must survive loss of connectivity and process termination. CloudKit synchronization and primary local durability are different outcomes. The existing per-owner sync queue supports pending remote mutations but does not, by itself, establish an offline-readable local source of truth for all signed-in workout and plan data.
 
-### Proposed decision
+### Decision
 
 1. A primary user save succeeds only after a durable, account-scoped local write. CloudKit synchronization is a separate state.
 2. Expose a persistence receipt or equivalent state that distinguishes `saving`, `savedLocally`, `syncPending`, `synced` and `saveFailed`, along with a stable record ID/revision and recoverable error context.
@@ -104,6 +104,7 @@ An active workout must survive loss of connectivity and process termination. Clo
 4. Keep local records, snapshots, and outbox entries isolated by authenticated owner. Account deletion freezes replay, records resumable deletion intent, and prevents deleted mutations from being re-enqueued.
 5. CloudKit remains the only remote synchronization backend; guest data remains fully local.
 6. Defer the concrete local-store engine (for example, an atomic file-backed store versus a system database) to a small design/prototype. Evaluate atomicity, schema migration, corruption recovery, query needs, Swift 6 isolation, testability and disk-failure behavior before choosing. Do not bind SF-009’s XL scope to a schedule before that evaluation.
+7. Compare the existing local-storage approach with system SQLite in the prototype. SQLite is the preferred candidate only if it meets the migration and recovery requirements; it is not yet selected. `UserDefaults` must not become the workout source of truth.
 
 ### Consequences
 
@@ -128,8 +129,8 @@ An active workout must survive loss of connectivity and process termination. Clo
 
 ## Review checklist
 
-- [ ] Approve or revise the canonical kg representation and legacy conversion rules in ADR-01.
-- [ ] Confirm the inventory source of truth and alias policy in ADR-02 before code changes.
-- [ ] Approve ADR-03’s durability/sync contract; separately choose a local-store engine after a focused prototype.
-- [ ] Record decision owner and date for each accepted ADR.
-- [ ] Keep these proposals marked proposed until that review is complete.
+- [x] Approve the canonical kg representation and legacy conversion rules in ADR-01.
+- [x] Approve the static registry and explicit legacy-alias policy in ADR-02. Actual deployed names still require verification.
+- [x] Approve ADR-03’s durability/sync contract.
+- [x] Record product-owner approval and date for each accepted contract.
+- [ ] Choose the local-store engine after a focused prototype; this implementation decision remains open.
