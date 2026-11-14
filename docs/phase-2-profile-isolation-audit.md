@@ -3,6 +3,11 @@
 2026-11-14; branch `feature/prd-wave-0`; baseline `d1f2beb4`.
 Scope: SF-003/SF-004 account isolation and recovery, not training intelligence.
 
+Subsequent slice: [Native credential-state and deletion fencing](phase-2-native-credential-audit.md)
+repairs the unsupported native-state finding below and adds real-local sidecar
+composition for canceled/failed deletion reauthorization. This report's
+verification snapshot remains historical.
+
 ## Finding and repair
 
 Independent review of `AuthViewModel` found that name/email fallback trusted
@@ -51,7 +56,8 @@ installation. No real account deletion or revocation acceptance is implied.
 This is a bounded audit slice, **not an exhaustive lifecycle clearance**.
 Further independently executable work remains; it is not all environment-blocked:
 
-0. **Source-review finding, not repaired in this slice:** the native credential
+0. **Repaired in the subsequent [native-state slice](phase-2-native-credential-audit.md),
+   not in this historical slice:** the native credential
    adapter in `AppleAuthClient.getCredentialState` maps `@unknown default` to
    `.notFound`. A future native state could therefore be mistaken for revocation
    proof by a data-deleted retry. Extract the native-state mapping into a
@@ -62,9 +68,9 @@ Further independently executable work remains; it is not all environment-blocked
    then exercise interrupted preparation/no-receipt versus receipt cleanup through
    that exact production assembly. Preserve the rule that deletion cannot be
    reopened by migration recovery.
-2. Exercise canceled/failed reauthorization with real local sidecar fencing and
-   restored deletion intent. Current mock-auth tests do not prove those file
-   boundaries together.
+2. The subsequent native-state slice exercises canceled/failed reauthorization
+   with real local sidecar fencing and restored deletion intent. Exact production
+   storage-path/factory assembly and device interruptions remain unverified.
 3. Audit sign-out's retained local services and delayed file producers through
    account reactivation, including Keychain cleanup interruption. Factory leases
    and snapshot generations are not automatically file-service lifetime leases.
