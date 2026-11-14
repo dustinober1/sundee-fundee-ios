@@ -236,6 +236,25 @@ public struct SettingsView: View {
                     Link("Privacy Policy", destination: SettingsLinks.privacy)
                     Link("Terms of Service", destination: SettingsLinks.terms)
 
+                    if let result = authViewModel.guestMigrationResult {
+                        VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
+                            Text("Guest data verified: \(result.totalCount) records")
+                                .font(AppTheme.Typography.bodySmall)
+                            ForEach(result.recordsMigratedByType.keys.sorted(), id: \.self) { id in
+                                let name = RecordLifecycleRegistry.descriptors.first { $0.id == id }?.displayName
+                                    ?? RecordLifecycleRegistry.localSurfaces.first { $0.id == id }?.name
+                                    ?? id
+                                Text("\(name): \(result.recordsMigratedByType[id, default: 0])")
+                                    .font(AppTheme.Typography.bodySmall)
+                            }
+                            if result.presencesMigrated > 0 {
+                                Text("Local daily presence: \(result.presencesMigrated)")
+                                    .font(AppTheme.Typography.bodySmall)
+                            }
+                        }
+                        .foregroundColor(AppTheme.Text.secondary)
+                    }
+
                     if authViewModel.isGuest {
                         Button {
                             Task {
