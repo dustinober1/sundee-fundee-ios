@@ -142,7 +142,8 @@ public struct GuestDataMigrator: Sendable {
                     try await destinationWorkoutSessionStore.importAndVerify(workouts)
                 }
                 try await cleanupSource(journal: journal)
-                return GuestMigrationResult(recordsMigratedByType: receipt.records.mapValues(\.count),
+                return GuestMigrationResult(recordsMigratedByType: migrationCounts(
+                    records: receipt.records, workouts: receipt.workouts),
                                             presencesMigrated: receipt.guestPresenceCount)
             }
             guard let sourceInventory = source as? any PersistedRecordTypeListing else {
@@ -209,7 +210,7 @@ public struct GuestDataMigrator: Sendable {
             // and after every destination has been reconciled.
             try await cleanupSource(journal: journal)
 
-            let counts = sourceRecords.mapValues(\.count)
+            let counts = migrationCounts(records: sourceRecords, workouts: workoutSnapshot)
             let result = GuestMigrationResult(
                 recordsMigratedByType: counts,
                 presencesMigrated: Set(guestPresences.map(\.dayKey)).count
@@ -226,6 +227,17 @@ public struct GuestDataMigrator: Sendable {
             }
             throw error
         }
+    }
+
+    private func migrationCounts(
+        records: [String: [LifecycleRecord]], workouts: WorkoutSessionStoreSnapshot?
+    ) -> [String: Int] {
+        var counts = records.mapValues(\.count)
+        if let workouts {
+            counts["workout-journal"] = workouts.checkpoints.count
+            counts["completion-claims"] = workouts.completionClaims.count
+        }
+        return counts
     }
 
     private func cleanupSource(journal: (any GuestMigrationJournalStoring)?) async throws {
