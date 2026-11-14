@@ -19,7 +19,7 @@ public enum WorkoutSaveState: String, Codable, Sendable {
     }
 }
 
-public struct WorkoutSessionCheckpoint: Codable, Sendable {
+public struct WorkoutSessionCheckpoint: Codable, Sendable, Equatable {
     public var workout: Workout
     public var startedAt: Date
     public var elapsedSeconds: Double
