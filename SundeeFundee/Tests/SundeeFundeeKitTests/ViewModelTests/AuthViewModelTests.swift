@@ -7,6 +7,94 @@ import Testing
 @Suite("Auth view model guest conversion", .serialized)
 @MainActor
 struct AuthViewModelTests {
+    @Test("restored deletion keeps real sidecars fenced after canceled or failed reauthorization",
+          arguments: ["deletingData", "dataDeleted"],
+          [AuthError.cancelled, .authorizationFailed(underlying: nil)])
+    func restoredDeletionReauthorizationKeepsSidecarsFrozen(
+        _ phase: String, _ authorizationError: AuthError
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let owner = "deletion-sidecars-\(UUID().uuidString)"
+        let queueSuite = DataClientFactory.syncQueueSuiteName(for: owner)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults(suiteName: queueSuite)?.removePersistentDomain(forName: queueSuite)
+        }
+        let journalURL = root.appendingPathComponent("workout.sqlite")
+        let presenceURL = root.appendingPathComponent("presence.json")
+        let journal = WorkoutSessionStore(url: journalURL)
+        let presence = PresenceLocalStore(fileURL: presenceURL, ownerID: owner)
+        _ = try await journal.claimEffect(workoutID: "retained-workout", key: "completion")
+        let record = DailyPresenceRecord(dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
+                                        firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400))
+        _ = try await presence.save(record, ownerID: owner)
+        let journalBytes = try Data(contentsOf: journalURL)
+        let presenceBytes = try Data(contentsOf: presenceURL)
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: owner)
+        let intent = """
+            {"ownerID":"\(owner)","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"\(phase)"}
+            """
+        store.save(key: AuthViewModel.pendingAccountDeletionKey, value: intent)
+        let nativeState = try #require(ASAuthorizationAppleIDProvider.CredentialState(rawValue: 999))
+        let auth = TestAppleAuthClient(
+            result: makeAuthResult(userID: owner), reauthenticationError: authorizationError,
+            nativeCredentialClient: AppleAuthClient { _, completion in completion(nativeState, nil) })
+        let remote = MockCloudKitClient()
+        try await remote.save(makeWorkout(), recordType: "Workout")
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: remote)
+        func composition() -> AuthViewModel {
+            AuthViewModel(
+                authClient: auth, sessionStore: store, sessionManager: manager,
+                destinationClientFactory: { remote }, publicClientFactory: { MockCloudKitClient() },
+                localClientFactory: { remote },
+                guestMigration: { _, _, _, _, _ in
+                    throw DataError.lifecycleFrozen
+                },
+                presenceCleanup: { _ in
+                    Issue.record("Reauthorization failure must not purge retained sidecars")
+                },
+                localFreeze: { requestedOwner in
+                    #expect(requestedOwner == owner)
+                    try await WorkoutSessionStore(url: journalURL).freezeWrites()
+                    try await PresenceLocalStore(fileURL: presenceURL, ownerID: owner).freezeWrites()
+                },
+                restoreSessionOnInit: false)
+        }
+        // Reconstruct auth twice, as after relaunch; neither restore nor retry may reopen files.
+        for _ in 0..<2 {
+            let viewModel = composition()
+            await viewModel.restoreSession()
+            await viewModel.deleteAccount()
+            #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == intent)
+            #expect(store.read(key: KeychainHelper.userIDKey) == owner)
+            #expect(viewModel.isAuthenticated)
+            #expect(viewModel.errorMessage != nil)
+            for writer in [journal, WorkoutSessionStore(url: journalURL)] {
+                do {
+                    _ = try await writer.claimEffect(workoutID: "late-workout", key: "completion")
+                    Issue.record("Old and freshly constructed journal writers must remain fenced")
+                } catch DataError.lifecycleFrozen {
+                    // Cancellation/failure does not authorize local reactivation.
+                }
+            }
+            for writer in [presence, PresenceLocalStore(fileURL: presenceURL, ownerID: owner)] {
+                do {
+                    _ = try await writer.save(record, ownerID: owner)
+                    Issue.record("Old and freshly constructed presence writers must remain fenced")
+                } catch DataError.lifecycleFrozen {
+                    // Persistent fence applies to new file-service instances too.
+                }
+            }
+            #expect(try Data(contentsOf: journalURL) == journalBytes)
+            #expect(try Data(contentsOf: presenceURL) == presenceBytes)
+            let retained: [Workout] = try await remote.fetchAll(recordType: "Workout")
+            #expect(retained.map(\.id) == ["guest-workout"])
+        }
+        #expect(await auth.signInCount == 2)
+        #expect(await auth.revokeCount == 0)
+    }
+
     @Test("unsupported native credential state cannot complete restored deletion")
     func unsupportedNativeStateRetainsDeletionIntent() async throws {
         let store = TestAuthSessionStore()
