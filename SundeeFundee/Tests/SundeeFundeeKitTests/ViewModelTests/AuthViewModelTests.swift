@@ -670,6 +670,7 @@ struct AuthViewModelTests {
         #expect(destination.recordCount(for: "UserData") == 0)
         #expect(revokeCount == 1)
         #expect(sessionStore.read(key: AuthViewModel.pendingGuestMigrationKey) != nil)
+        #expect(pendingPhase(in: sessionStore) == "dataDeleted")
         #expect(viewModel.isAuthenticated)
         #expect(viewModel.errorMessage != nil)
     }
