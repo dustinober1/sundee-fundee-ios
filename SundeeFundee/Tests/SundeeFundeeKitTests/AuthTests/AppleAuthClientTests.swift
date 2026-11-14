@@ -12,6 +12,15 @@ import XCTest
 // MARK: - AuthError Tests (can run without Apple ID)
 
 final class AuthErrorTests: XCTestCase {
+    func testProductionRevocationCannotReportSuccessWithoutTrustedService() async throws {
+        do {
+            try await AppleAuthClient().revokeToken(authorizationCode: Data("test-code-not-a-token".utf8))
+            XCTFail("An authorization code alone cannot revoke Apple access")
+        } catch let error as AppleRevocationError {
+            XCTAssertEqual(error, .trustedServiceRequired)
+        }
+    }
+
     func testCancelled_Description() {
         let error = AuthError.cancelled
 
