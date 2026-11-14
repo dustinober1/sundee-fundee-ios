@@ -162,13 +162,13 @@ public enum DeloadDetectionService {
             let workoutDate = workout.completedAt ?? workout.date
             let daysAgo = calendar.dateComponents([.day], from: workoutDate, to: referenceDate).day ?? -1
             if (0..<7).contains(daysAgo) {
-                weeklyTonnage[0] += workout.totalVolume
+                weeklyTonnage[0] += workout.totalVolume(in: .lbs) ?? 0
                 weeklyCounts[0] += 1
             } else if (7..<14).contains(daysAgo) {
-                weeklyTonnage[1] += workout.totalVolume
+                weeklyTonnage[1] += workout.totalVolume(in: .lbs) ?? 0
                 weeklyCounts[1] += 1
             } else if (14..<21).contains(daysAgo) {
-                weeklyTonnage[2] += workout.totalVolume
+                weeklyTonnage[2] += workout.totalVolume(in: .lbs) ?? 0
                 weeklyCounts[2] += 1
             }
         }
