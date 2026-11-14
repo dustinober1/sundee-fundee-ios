@@ -40,14 +40,15 @@ final class WorkoutTests: XCTestCase {
                     category: .compound,
                     bodyweight: 150,
                     targetSets: [
-                        ExerciseSet(reps: 5, prescribedWeight: 185, type: .fixed),
+                        ExerciseSet(reps: 5, prescribedWeight: 185, type: .fixed, isComplete: true),
+                        ExerciseSet(reps: 5, prescribedWeight: 185, type: .fixed, isComplete: true),
                         ExerciseSet(reps: 5, prescribedWeight: 185, type: .fixed)
                     ]
                 )
             ]
         )
 
-        // 5 reps × 185 lbs × 2 sets = 1850 lbs total volume
+        // Only the two performed sets count; the unperformed third set does not.
         XCTAssertEqual(workout.totalVolume, 1850)
     }
 }
