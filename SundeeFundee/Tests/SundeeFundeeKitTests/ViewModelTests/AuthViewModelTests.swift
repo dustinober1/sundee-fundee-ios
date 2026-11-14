@@ -267,6 +267,302 @@ struct AuthViewModelTests {
         #expect(!viewModel.isAuthenticated)
     }
 
+    @Test("account deletion persists intent and resumes before auth is cleared")
+    func interruptedAccountDeletionResumesSafely() async throws {
+        let previousSnapshotDefaults = SharedSnapshotStore.defaults
+        let snapshotSuiteName = "AuthDeletionSnapshots.\(UUID().uuidString)"
+        let snapshotDefaults = try #require(UserDefaults(suiteName: snapshotSuiteName))
+        SharedSnapshotStore.defaults = snapshotDefaults
+        defer {
+            SharedSnapshotStore.clear()
+            SharedSnapshotStore.defaults = previousSnapshotDefaults
+            snapshotDefaults.removePersistentDomain(forName: snapshotSuiteName)
+        }
+        let sessionStore = TestAuthSessionStore()
+        _ = sessionStore.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(
+            failDeleteAllData: true,
+            markerProbe: {
+                sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) != nil
+            }
+        )
+        let publicClient = MockCloudKitClient()
+        let inviteTemplate = ChallengeShareTemplate(
+            challengeType: .lifetimeVolume,
+            title: "Account-owned invite",
+            createdByUserID: "account-a"
+        )
+        try await publicClient.save(
+            [
+                ChallengeInvite(
+                    id: "invite-a",
+                    inviteToken: "ACCOUNTAA",
+                    template: inviteTemplate,
+                    createdByUserID: "account-a"
+                ),
+                ChallengeInvite(
+                    id: "invite-b",
+                    inviteToken: "ACCOUNTBB",
+                    template: ChallengeShareTemplate(
+                        challengeType: .lifetimeVolume,
+                        title: "Other account invite",
+                        createdByUserID: "account-b"
+                    ),
+                    createdByUserID: "account-b"
+                )
+            ],
+            recordType: "ChallengeInvite"
+        )
+        try await publicClient.save(
+            [
+                ChallengeParticipant(
+                    id: "participant-a",
+                    inviteToken: "ACCOUNTAA",
+                    userID: "account-a"
+                ),
+                ChallengeParticipant(
+                    id: "participant-b",
+                    inviteToken: "ACCOUNTBB",
+                    userID: "account-b"
+                ),
+            ],
+            recordType: "ChallengeParticipant"
+        )
+        try await publicClient.save(
+            [
+                ChallengeReaction(
+                    id: "reaction-a",
+                    inviteToken: "ACCOUNTAA",
+                    userID: "account-a",
+                    reaction: "strong"
+                ),
+                ChallengeReaction(
+                    id: "reaction-b",
+                    inviteToken: "ACCOUNTBB",
+                    userID: "account-b",
+                    reaction: "strong"
+                ),
+            ],
+            recordType: "ChallengeReaction"
+        )
+        try await publicClient.save(
+            [
+                SocialChallengeProgressSnapshot(
+                    id: "progress-a",
+                    inviteToken: "ACCOUNTAA",
+                    userID: "account-a",
+                    accumulatedVolumeLbs: 1_000,
+                    percentComplete: 0.5
+                ),
+                SocialChallengeProgressSnapshot(
+                    id: "progress-b",
+                    inviteToken: "ACCOUNTBB",
+                    userID: "account-b",
+                    accumulatedVolumeLbs: 2_000,
+                    percentComplete: 0.75
+                ),
+            ],
+            recordType: "SocialChallengeProgressSnapshot"
+        )
+        try await destination.save(makeWorkout(), recordType: "Workout")
+        let sessionManager = TestAuthDataSessionManager(
+            ownerID: "account-a",
+            client: destination
+        )
+        let authClient = TestAppleAuthClient(result: makeAuthResult())
+        let firstViewModel = makeViewModel(
+            authClient: authClient,
+            sessionStore: sessionStore,
+            sessionManager: sessionManager,
+            source: source,
+            destination: destination,
+            publicClient: publicClient
+        )
+
+        await firstViewModel.restoreSession()
+        SharedSnapshotStore.writeCycle(
+            CyclePhaseSnapshot(
+                phaseRaw: "luteal",
+                cycleDay: 23,
+                capturedAt: Date(),
+                isSharkWeek: false
+            )
+        )
+        SharedSnapshotStore.writeReadiness(
+            DailyReadinessSnapshot(
+                stateRaw: "recover",
+                totalScore: 42,
+                confidenceRaw: "medium",
+                modelVersion: "test",
+                assessmentDate: Date(),
+                capturedAt: Date()
+            )
+        )
+        SharedSnapshotStore.writeNextWorkout(
+            NextWorkoutSnapshot(
+                workoutName: "Account workout",
+                recommendationRaw: "train",
+                guidanceDetail: "Snapshot"
+            )
+        )
+        await firstViewModel.deleteAccount()
+
+        #expect(sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) != nil)
+        #expect(sessionStore.read(key: KeychainHelper.userIDKey) == "account-a")
+        #expect(destination.recordCount(for: "Workout") == 1)
+        #expect(firstViewModel.isAuthenticated)
+        #expect(firstViewModel.errorMessage != nil)
+        #expect(SharedSnapshotStore.readCycle() != nil)
+
+        destination.failDeleteAllData = false
+        let restoredManager = TestAuthDataSessionManager(
+            ownerID: "signed-out",
+            client: MockCloudKitClient()
+        )
+        let restoredViewModel = makeViewModel(
+            authClient: authClient,
+            sessionStore: sessionStore,
+            sessionManager: restoredManager,
+            source: source,
+            destination: destination,
+            publicClient: publicClient
+        )
+        await restoredViewModel.restoreSession()
+        #expect(restoredManager.session.ownerID == "account-a")
+        #expect(restoredViewModel.isAuthenticated)
+        #expect(restoredViewModel.errorMessage != nil)
+
+        await restoredViewModel.deleteAccount()
+
+        let remainingInvites: [ChallengeInvite] = try await publicClient.fetchAll(
+            recordType: "ChallengeInvite"
+        )
+        let remainingParticipants: [ChallengeParticipant] = try await publicClient.fetchAll(
+            recordType: "ChallengeParticipant"
+        )
+        let remainingReactions: [ChallengeReaction] = try await publicClient.fetchAll(
+            recordType: "ChallengeReaction"
+        )
+        let remainingProgress: [SocialChallengeProgressSnapshot] = try await publicClient.fetchAll(
+            recordType: "SocialChallengeProgressSnapshot"
+        )
+        #expect(destination.recordCount(for: "Workout") == 0)
+        #expect(remainingInvites.map(\.id) == ["invite-b"])
+        #expect(remainingParticipants.map(\.id) == ["participant-b"])
+        #expect(remainingReactions.map(\.id) == ["reaction-b"])
+        #expect(remainingProgress.map(\.id) == ["progress-b"])
+        #expect(sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(sessionStore.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(!restoredViewModel.isAuthenticated)
+        #expect(restoredViewModel.errorMessage == nil)
+        #expect(await authClient.revokeCount == 1)
+        #expect(SharedSnapshotStore.readCycle() == nil)
+        #expect(SharedSnapshotStore.readReadiness() == nil)
+        #expect(SharedSnapshotStore.readNextWorkout() == nil)
+    }
+
+    @Test("account deletion resumes after private cleanup and partial public cleanup")
+    func accountDeletionResumesAfterPublicCleanupFailure() async throws {
+        let sessionStore = TestAuthSessionStore()
+        _ = sessionStore.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(
+            markerProbe: {
+                sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) != nil
+            }
+        )
+        let publicClient = MockCloudKitClient()
+        try await publicClient.save(
+            [
+                ChallengeInvite(
+                    id: "owned-invite",
+                    inviteToken: "OWNED",
+                    template: ChallengeShareTemplate(
+                        challengeType: .lifetimeVolume,
+                        title: "Owned",
+                        createdByUserID: "account-a"
+                    ),
+                    createdByUserID: "account-a"
+                ),
+                ChallengeInvite(
+                    id: "other-invite",
+                    inviteToken: "OTHER",
+                    template: ChallengeShareTemplate(
+                        challengeType: .lifetimeVolume,
+                        title: "Other",
+                        createdByUserID: "account-b"
+                    ),
+                    createdByUserID: "account-b"
+                ),
+            ],
+            recordType: "ChallengeInvite"
+        )
+        try await publicClient.save(
+            ChallengeReaction(
+                id: "owned-reaction",
+                inviteToken: "OWNED",
+                userID: "account-a",
+                reaction: "strong"
+            ),
+            recordType: "ChallengeReaction"
+        )
+        try await destination.save(makeWorkout(), recordType: "Workout")
+        publicClient.setFetchFailure(true, for: "ChallengeReaction")
+
+        let sessionManager = TestAuthDataSessionManager(
+            ownerID: "account-a",
+            client: destination
+        )
+        let authClient = TestAppleAuthClient(result: makeAuthResult())
+        let firstViewModel = makeViewModel(
+            authClient: authClient,
+            sessionStore: sessionStore,
+            sessionManager: sessionManager,
+            source: source,
+            destination: destination,
+            publicClient: publicClient
+        )
+
+        await firstViewModel.restoreSession()
+        await firstViewModel.deleteAccount()
+
+        #expect(destination.recordCount(for: "Workout") == 0)
+        #expect(sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) != nil)
+        #expect(sessionStore.read(key: KeychainHelper.userIDKey) == "account-a")
+        let invitesAfterPartialCleanup: [ChallengeInvite] = try await publicClient.fetchAll(
+            recordType: "ChallengeInvite"
+        )
+        #expect(invitesAfterPartialCleanup.map(\.id) == ["other-invite"])
+        #expect(firstViewModel.isAuthenticated)
+
+        publicClient.setFetchFailure(false, for: "ChallengeReaction")
+        let restoredManager = TestAuthDataSessionManager(
+            ownerID: "signed-out",
+            client: MockCloudKitClient()
+        )
+        let restoredViewModel = makeViewModel(
+            authClient: authClient,
+            sessionStore: sessionStore,
+            sessionManager: restoredManager,
+            source: source,
+            destination: destination,
+            publicClient: publicClient
+        )
+
+        await restoredViewModel.restoreSession()
+        await restoredViewModel.deleteAccount()
+
+        let remainingReactions: [ChallengeReaction] = try await publicClient.fetchAll(
+            recordType: "ChallengeReaction"
+        )
+        #expect(remainingReactions.isEmpty)
+        #expect(sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(sessionStore.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(restoredManager.session.ownerID == "signed-out")
+        #expect(!restoredViewModel.isAuthenticated)
+    }
+
     @Test("pending marker survives destination cleanup failure")
     func pendingConversionDeletionRetainsMarkerWhenDestinationFails() async throws {
         let sessionStore = TestAuthSessionStore()
@@ -478,6 +774,7 @@ struct AuthViewModelTests {
         sessionManager: TestAuthDataSessionManager,
         source: MockCloudKitClient,
         destination: LifecycleDestinationClient,
+        publicClient: MockCloudKitClient = MockCloudKitClient(),
         presenceCleanup: @escaping @Sendable (String) async throws -> Void = { _ in }
     ) -> AuthViewModel {
         AuthViewModel(
@@ -485,6 +782,7 @@ struct AuthViewModelTests {
             sessionStore: sessionStore,
             sessionManager: sessionManager,
             destinationClientFactory: { destination },
+            publicClientFactory: { publicClient },
             localClientFactory: { source },
             guestMigration: { source, destination, _, _ in
                 try await GuestDataMigrator(
@@ -650,7 +948,7 @@ private final class LifecycleDestinationClient: DataClientProtocol, @unchecked S
     private var hasObservedFirstSave = false
     private var didSeeMarker = false
     private var shouldFailWorkoutSaves: Bool
-    private let failDeleteAllData: Bool
+    private var shouldFailDeleteAllData: Bool
 
     init(
         failWorkoutSaves: Bool = false,
@@ -658,13 +956,18 @@ private final class LifecycleDestinationClient: DataClientProtocol, @unchecked S
         markerProbe: @escaping @Sendable () -> Bool
     ) {
         shouldFailWorkoutSaves = failWorkoutSaves
-        self.failDeleteAllData = failDeleteAllData
+        shouldFailDeleteAllData = failDeleteAllData
         self.markerProbe = markerProbe
     }
 
     var failWorkoutSaves: Bool {
         get { lock.withLock { shouldFailWorkoutSaves } }
         set { lock.withLock { shouldFailWorkoutSaves = newValue } }
+    }
+
+    var failDeleteAllData: Bool {
+        get { lock.withLock { shouldFailDeleteAllData } }
+        set { lock.withLock { shouldFailDeleteAllData = newValue } }
     }
 
     var markerWasPresentAtFirstSave: Bool {
@@ -691,16 +994,31 @@ private final class LifecycleDestinationClient: DataClientProtocol, @unchecked S
         _ records: [T],
         recordType: String
     ) async throws where T: Encodable & Sendable {
+        observeFirstSave()
+        if recordType == "Workout", failWorkoutSaves {
+            throw DataError.networkError(underlying: nil)
+        }
+        try await backing.save(records, recordType: recordType)
+    }
+
+    private func observeFirstSave() {
         lock.withLock {
             if !hasObservedFirstSave {
                 hasObservedFirstSave = true
                 didSeeMarker = markerProbe()
             }
         }
+    }
+
+    func saveFromJSON(
+        _ jsonRecords: [Data],
+        recordType: String
+    ) async throws {
+        observeFirstSave()
         if recordType == "Workout", failWorkoutSaves {
             throw DataError.networkError(underlying: nil)
         }
-        try await backing.save(records, recordType: recordType)
+        try await backing.saveFromJSON(jsonRecords, recordType: recordType)
     }
 
     func delete(
@@ -717,10 +1035,4 @@ private final class LifecycleDestinationClient: DataClientProtocol, @unchecked S
         try await backing.deleteAllData()
     }
 
-    func saveFromJSON(
-        _ jsonRecords: [Data],
-        recordType: String
-    ) async throws {
-        try await backing.saveFromJSON(jsonRecords, recordType: recordType)
-    }
 }
