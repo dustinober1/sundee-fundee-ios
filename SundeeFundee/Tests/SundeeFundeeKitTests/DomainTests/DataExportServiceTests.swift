@@ -353,6 +353,9 @@ struct DataExportServiceTests {
                 #expect(section.reason != nil)
             }
         }
+        let pod = try #require(data.exportSections.first { $0.id == "accountability-pod" })
+        #expect(pod.sources.flatMap(\.records).allSatisfy { $0.fields["inviteCode"] == nil })
+        #expect(pod.fieldSemantics.contains("inviteCode"))
     }
 
     @Test("A failed registry fetch is marked partial and can be retried")
