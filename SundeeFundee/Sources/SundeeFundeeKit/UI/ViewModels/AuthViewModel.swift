@@ -243,7 +243,9 @@ public class AuthViewModel: ObservableObject {
                 )
             },
             presenceCleanup: Self.defaultPresenceCleanup,
-            localFreeze: Self.defaultLocalFreeze,
+            localFreeze: { ownerID in
+                try await Self.defaultLocalFreeze(ownerID: ownerID)
+            },
             restoreSessionOnInit: true
         )
     }
@@ -1293,9 +1295,16 @@ public class AuthViewModel: ObservableObject {
         }
     }
 
-    private nonisolated static func defaultLocalFreeze(ownerID: String) async throws {
-        try await WorkoutSessionStore.production(ownerID: ownerID).freezeWrites()
-        try await PresenceLocalStore(ownerID: ownerID).freezeWrites()
+    nonisolated static func defaultLocalFreeze(
+        ownerID: String,
+        storageRoot: URL? = nil
+    ) async throws {
+        try await WorkoutSessionStore.production(
+            ownerID: ownerID, storageRoot: storageRoot
+        ).freezeWrites()
+        try await PresenceLocalStore(
+            ownerID: ownerID, baseDirectoryURL: storageRoot
+        ).freezeWrites()
     }
 
     private nonisolated static func migrateLegacyPresenceIfNeeded(
