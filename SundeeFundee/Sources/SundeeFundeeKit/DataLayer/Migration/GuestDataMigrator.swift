@@ -23,6 +23,24 @@ private let migrationLogger = Logger(
     category: "GuestMigration"
 )
 
+public enum GuestMigrationStage: String, Sendable {
+    case preparing = "Preparing local records"
+    case reading = "Reading guest records"
+    case transferring = "Copying and verifying records"
+    case presence = "Verifying daily presence"
+    case workouts = "Verifying recoverable workouts"
+    case receipt = "Saving recovery evidence"
+    case cleanup = "Finishing verified local cleanup"
+    case activation = "Activating your Apple account"
+}
+
+public struct GuestMigrationFailure: Error, Sendable {
+    public let stage: GuestMigrationStage
+    public let category: String?
+    /// Cleanup failures require retrying the receipt, not reopening guest writes.
+    public let cleanupStarted: Bool
+}
+
 /// Summary of records copied from a guest store to an authenticated account.
 public struct GuestMigrationResult: Sendable, Equatable {
     public let recordsMigratedByType: [String: Int]
@@ -94,6 +112,7 @@ public struct GuestDataMigrator: Sendable {
     private let sourceWorkoutSessionStore: WorkoutSessionStore?
     private let destinationWorkoutSessionStore: WorkoutSessionStore?
     private let destinationID: String
+    private let progress: @Sendable (GuestMigrationStage) async -> Void
 
     public init(
         source: any DataClientProtocol,
@@ -104,7 +123,8 @@ public struct GuestDataMigrator: Sendable {
         destinationPresenceOwnerID: String? = nil,
         sourceWorkoutSessionStore: WorkoutSessionStore? = nil,
         destinationWorkoutSessionStore: WorkoutSessionStore? = nil,
-        destinationID: String = "injected-destination"
+        destinationID: String = "injected-destination",
+        progress: @escaping @Sendable (GuestMigrationStage) async -> Void = { _ in }
     ) {
         self.source = source
         self.destination = destination
@@ -115,12 +135,15 @@ public struct GuestDataMigrator: Sendable {
         self.sourceWorkoutSessionStore = sourceWorkoutSessionStore
         self.destinationWorkoutSessionStore = destinationWorkoutSessionStore
         self.destinationID = destinationID
+        self.progress = progress
     }
 
     public func migrate() async throws -> GuestMigrationResult {
         let writeController = source as? any LifecycleWriteControlling
         await writeController?.freezeWritesForLifecycle()
         var destinationVerified = false
+        var stage = GuestMigrationStage.preparing
+        await progress(stage)
 
         do {
             // Sidecars accept writes independently of DataClientProtocol.
@@ -133,6 +156,8 @@ public struct GuestDataMigrator: Sendable {
                     throw DataError.invalidData(description: "Guest cleanup belongs to a different account or registry.")
                 }
                 destinationVerified = true
+                stage = .transferring
+                await progress(stage)
                 for descriptor in RecordLifecycleRegistry.migrationDescriptors {
                     try await copyAndVerify(receipt.records[descriptor.id] ?? [], descriptor: descriptor)
                 }
@@ -141,6 +166,8 @@ public struct GuestDataMigrator: Sendable {
                     guard let destinationWorkoutSessionStore else { throw WorkoutStoreError.unavailable }
                     try await destinationWorkoutSessionStore.importAndVerify(workouts)
                 }
+                stage = .cleanup
+                await progress(stage)
                 try await cleanupSource(journal: journal)
                 return GuestMigrationResult(recordsMigratedByType: migrationCounts(
                     records: receipt.records, workouts: receipt.workouts),
@@ -169,14 +196,20 @@ public struct GuestDataMigrator: Sendable {
                 )
             }
 
+            stage = .reading
+            await progress(stage)
             let sourceRecords = try await loadSourceRecords(
                 descriptors: descriptors,
                 persistedNames: persistedNames
             )
+            stage = .presence
+            await progress(stage)
             let guestPresences = try await loadSourcePresences()
             let mergedPresences = try await mergeWithDestinationPresences(guestPresences)
             try validateWorkoutStorePair()
 
+            stage = .transferring
+            await progress(stage)
             for descriptor in descriptors {
                 guard let records = sourceRecords[descriptor.id], !records.isEmpty else {
                     continue
@@ -188,15 +221,21 @@ public struct GuestDataMigrator: Sendable {
             }
 
             if !guestPresences.isEmpty {
+                stage = .presence
+                await progress(stage)
                 try await saveAndVerifyPresences(mergedPresences)
             }
 
+            stage = .workouts
+            await progress(stage)
             let workoutSnapshot = try await sourceWorkoutSessionStore?.snapshot()
             if let workoutSnapshot,
                let destinationWorkoutSessionStore {
                 try await destinationWorkoutSessionStore.importAndVerify(workoutSnapshot)
             }
 
+            stage = .receipt
+            await progress(stage)
             try await journal?.saveMigrationCleanupReceipt(GuestMigrationCleanupReceipt(
                 registryVersion: RecordLifecycleRegistry.version,
                 destinationID: destinationID, records: sourceRecords,
@@ -208,6 +247,8 @@ public struct GuestDataMigrator: Sendable {
 
             // `deleteAllData` is only reached after the inventory check above
             // and after every destination has been reconciled.
+            stage = .cleanup
+            await progress(stage)
             try await cleanupSource(journal: journal)
 
             let counts = migrationCounts(records: sourceRecords, workouts: workoutSnapshot)
@@ -218,14 +259,26 @@ public struct GuestDataMigrator: Sendable {
             migrationLogger.info("Guest migration verified \(result.totalCount) records")
             return result
         } catch {
+            migrationLogger.error("Migration failed at \(stage.rawValue): \(String(describing: error))")
             // Before destination verification, a retry should remain possible
             // from the guest session. Once cleanup starts, retain the durable
             // freeze so a partially-cleaned lifecycle operation cannot accept
             // new writes into the guest namespace.
             if !destinationVerified {
+                do {
+                    try await sourceWorkoutSessionStore?.resumeWritesAfterMigrationFailure()
+                    try await (sourcePresenceStore as? PresenceLocalStore)?.resumeWritesAfterMigrationFailure()
+                } catch {
+                    migrationLogger.error("Guest write recovery remains fenced: \(String(describing: error))")
+                    throw GuestMigrationFailure(stage: stage, category: nil, cleanupStarted: false)
+                }
                 await writeController?.resumeWritesAfterLifecycleFailure()
             }
-            throw error
+            if let failure = error as? GuestMigrationFailure {
+                throw GuestMigrationFailure(stage: failure.stage, category: failure.category,
+                                            cleanupStarted: destinationVerified)
+            }
+            throw GuestMigrationFailure(stage: stage, category: nil, cleanupStarted: destinationVerified)
         }
     }
 
@@ -272,7 +325,13 @@ public struct GuestDataMigrator: Sendable {
 
             var recordsByID: [String: LifecycleRecord] = [:]
             for sourceName in sourceNames {
-                let records = try await source.fetchRawRecords(recordType: sourceName)
+                let records: [LifecycleRecord]
+                do {
+                    records = try await source.fetchRawRecords(recordType: sourceName)
+                } catch {
+                    throw GuestMigrationFailure(stage: .reading, category: descriptor.displayName,
+                                                cleanupStarted: false)
+                }
                 for record in records {
                     try descriptor.validate(record)
                     if let existing = recordsByID[record.id] {
@@ -295,6 +354,17 @@ public struct GuestDataMigrator: Sendable {
     private func copyAndVerify(
         _ sourceRecords: [LifecycleRecord],
         descriptor: RecordLifecycleDescriptor
+    ) async throws {
+        do {
+            try await transferAndVerify(sourceRecords, descriptor: descriptor)
+        } catch {
+            throw GuestMigrationFailure(stage: .transferring, category: descriptor.displayName,
+                                        cleanupStarted: false)
+        }
+    }
+
+    private func transferAndVerify(
+        _ sourceRecords: [LifecycleRecord], descriptor: RecordLifecycleDescriptor
     ) async throws {
         guard !sourceRecords.isEmpty else { return }
         let existing = try await destination.fetchRawRecords(
