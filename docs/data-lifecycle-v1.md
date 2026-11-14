@@ -88,6 +88,14 @@ uses CloudKit.
 - Deletion intent remains in Keychain until data cleanup, revocation and local
   credential removal succeed. Corrupt lifecycle markers block restoration
   rather than being interpreted as absent.
+- Cached name/email are bound to the Apple subject with `auth_profile_owner`.
+  Legacy caches without that key use the stored session subject. Profile writes
+  invalidate the binding before changing fields and bind only after every field
+  save/removal succeeds; a partial write is not attributed to any account.
+  The new subject is committed afterward, and restore ignores another subject's
+  cached fields. Sign-out/deletion credential cleanup includes the binding.
+  This remains within the registered Keychain auth surface, not portable export
+  data or a new CloudKit field.
 - Delayed cycle/readiness/workout snapshot producers use session generations.
   Deletion/sign-out also persists a projection write freeze: even a new producer
   with the latest token cannot publish until explicit non-deleting activation.
