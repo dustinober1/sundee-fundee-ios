@@ -68,6 +68,50 @@ final class LifecycleSafetyTests: XCTestCase {
         XCTAssertNotNil(SharedSnapshotStore.readCycle())
     }
 
+    @MainActor
+    func testDirectSnapshotWriteBlockedAfterDeletion() async throws {
+        let previous = SharedSnapshotStore.defaults
+        let suite = "LifecycleDirectSnapshot.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        SharedSnapshotStore.defaults = defaults
+        defer {
+            SharedSnapshotStore.defaults = previous
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try await AccountDeletionCoordinator(
+            ownerID: "guest_local", accountClient: MockCloudKitClient(),
+            publicClient: MockCloudKitClient(), includePublicRecords: false
+        ).deleteData()
+        // A direct write (not routed through `withSession`) must still be
+        // blocked by the persisted freeze even with the current token.
+        SharedSnapshotStore.writeCycle(CyclePhaseSnapshot(
+            phaseRaw: "luteal", cycleDay: 22, capturedAt: Date(), isSharkWeek: false))
+        XCTAssertNil(SharedSnapshotStore.readCycle(),
+                     "A direct write must not publish while deletion is pending")
+    }
+
+    @MainActor
+    func testDirectSnapshotWriteBlockedAfterFreeze() async throws {
+        let previous = SharedSnapshotStore.defaults
+        let suite = "LifecycleDirectSnapshot.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        SharedSnapshotStore.defaults = defaults
+        defer {
+            SharedSnapshotStore.defaults = previous
+            defaults.removePersistentDomain(forName: suite)
+        }
+        SharedSnapshotStore.freezeAccountSnapshots()
+        SharedSnapshotStore.writeCycle(CyclePhaseSnapshot(
+            phaseRaw: "luteal", cycleDay: 22, capturedAt: Date(), isSharkWeek: false))
+        XCTAssertNil(SharedSnapshotStore.readCycle(),
+                     "A direct write must not publish while snapshots are frozen")
+        SharedSnapshotStore.beginAccountSession()
+        SharedSnapshotStore.writeCycle(CyclePhaseSnapshot(
+            phaseRaw: "follicular", cycleDay: 9, capturedAt: Date(), isSharkWeek: false))
+        XCTAssertNotNil(SharedSnapshotStore.readCycle(),
+                        "Reopening must allow a current producer to publish")
+    }
+
     func testCoachProfileLocalNumericCompatibilityDoesNotDiscardFractionalAverage() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
