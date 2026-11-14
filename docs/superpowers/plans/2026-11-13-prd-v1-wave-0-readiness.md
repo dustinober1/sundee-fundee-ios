@@ -45,6 +45,12 @@ These findings are source review, not proof of production impact. Recheck line r
 
 **Exit criteria:** package and iOS simulator jobs pass on this exact commit, or a specific blocker with logs and owner is recorded.
 
+#### Baseline run — 2026-11-13
+
+- **Package:** `cd SundeeFundee && swift test` passed. XCTest reported **1,086 tests, 0 failures**; Swift Testing reported **255 tests across 35 suites, passed**. Some UserDefaults/App Intents tests are intentionally skipped on the macOS SwiftPM host because it lacks the required bundle identity.
+- **iOS simulator:** not executed. `xcodebuild test` exited 70 before test discovery because installed CoreSimulator **1174.9.2** is older than the version required by Xcode **27.2 / build 27B52** (**1174.21.0**). No matching simulator destination was available.
+- **Status:** package baseline passes; SF-005 remains open pending a compatible Xcode/Simulator run (locally or in CI). This is an environment blocker, not an app-test failure.
+
 ### 0.2 Draft and review architecture decisions
 
 Write short ADRs before changing shared contracts. Proposed defaults to review:
