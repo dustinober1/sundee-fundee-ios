@@ -222,7 +222,9 @@ public actor CoachContextBuilder {
             let records = try await dataClient.fetchAll(
                 recordType: "OneRepMaxRecord"
             ) as [OneRepMaxRecord]
-            let maxes = records.map { ExerciseMax(name: $0.exerciseName, weightKg: $0.weight) }
+            let maxes = records.map {
+                ExerciseMax(name: $0.exerciseName, weightKg: WeightQuantity(value: $0.weight, unit: $0.unit).kilograms)
+            }
             return (maxes, records)
         } catch {
             return ([], [])
