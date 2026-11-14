@@ -14,10 +14,12 @@ def counts(text):
         r"\s*Executed (\d+) tests?,([^\n]*)", text)
     swift = re.findall(r"Test run with (\d+) tests? (?:in \d+ suites? )?passed", text)
     executed = 0
-    if xctest:
-        total, detail = xctest[-1]
+    for total, detail in xctest:
         skipped = re.search(r"with (\d+) tests? skipped", detail)
-        executed = max(0, int(total) - (int(skipped.group(1)) if skipped else 0))
+        # A scheme can finish its large unit bundle before a small UI bundle.
+        # Keep the largest completed aggregate, without summing potentially
+        # duplicated runner footers or counting individual suites.
+        executed = max(executed, int(total) - (int(skipped.group(1)) if skipped else 0))
     return executed, int(swift[-1]) if swift else 0
 
 
