@@ -197,6 +197,7 @@ public class AuthViewModel: ObservableObject {
     public nonisolated static let guestUserID = "guest_local"
     nonisolated static let pendingGuestMigrationKey = "guest_migration_pending"
     nonisolated static let pendingAccountDeletionKey = "account_deletion_pending"
+    nonisolated static let profileOwnerKey = "auth_profile_owner"
 
     // MARK: - Dependencies
 
@@ -322,7 +323,7 @@ public class AuthViewModel: ObservableObject {
                     dateCreated: Date()
                 )
                 try savePendingGuestMigration(marker)
-                persistProfile(email: email, name: name)
+                try persistProfile(ownerID: result.userID, email: email, name: name)
 
                 do {
                     try await saveUserToCloudKit(marker, using: destination)
@@ -354,8 +355,8 @@ public class AuthViewModel: ObservableObject {
                 }
             } else {
                 try await saveUserToCloudKit(result, using: destination)
+                try persistProfile(ownerID: result.userID, email: email, name: name)
                 try persistAuthenticatedUserID(result.userID)
-                persistProfile(email: email, name: name)
                 await DataClientFactory.unfreezeQueueForNewAuthenticatedSession(
                     ownerID: result.userID
                 )
@@ -546,7 +547,8 @@ public class AuthViewModel: ObservableObject {
     private func resetState(clearLifecycleMarkers: Bool = false) async throws {
         // Clear Keychain
         for key in [KeychainHelper.userIDKey, KeychainHelper.userEmailKey,
-                    KeychainHelper.userNameKey, "onboarding_complete", "feature_tour_complete"] {
+                    KeychainHelper.userNameKey, Self.profileOwnerKey,
+                    "onboarding_complete", "feature_tour_complete"] {
             if sessionStore.read(key: key) != nil, !sessionStore.delete(key: key) {
                 throw AuthLifecycleError.credentialsCouldNotBeCleared
             }
@@ -679,10 +681,7 @@ public class AuthViewModel: ObservableObject {
                     using: restoredClient
                 ) {
                     self.userName = cloudName
-                    _ = sessionStore.save(
-                        key: KeychainHelper.userNameKey,
-                        value: cloudName
-                    )
+                    try? persistProfile(ownerID: userID, email: userEmail, name: cloudName)
                 }
             }
 
@@ -723,6 +722,7 @@ public class AuthViewModel: ObservableObject {
         _ = sessionStore.delete(key: KeychainHelper.userIDKey)
         _ = sessionStore.delete(key: KeychainHelper.userEmailKey)
         _ = sessionStore.delete(key: KeychainHelper.userNameKey)
+        _ = sessionStore.delete(key: Self.profileOwnerKey)
         _ = sessionStore.delete(key: "onboarding_complete")
         SharedSnapshotStore.freezeAccountSnapshots()
         sessionManager.activate(
@@ -979,7 +979,8 @@ public class AuthViewModel: ObservableObject {
         if let tokenEmail = result.tokenEmail, !tokenEmail.isEmpty {
             return tokenEmail
         }
-        return sessionStore.read(key: KeychainHelper.userEmailKey)
+        return cachedProfileOwnerID == result.userID
+            ? sessionStore.read(key: KeychainHelper.userEmailKey) : nil
     }
 
     private func resolvedName(
@@ -989,7 +990,8 @@ public class AuthViewModel: ObservableObject {
         if let givenName = result.givenName, !givenName.isEmpty {
             return givenName
         }
-        if let stored = sessionStore.read(key: KeychainHelper.userNameKey),
+        if cachedProfileOwnerID == result.userID,
+           let stored = sessionStore.read(key: KeychainHelper.userNameKey),
            !stored.isEmpty {
             return stored
         }
@@ -999,18 +1001,31 @@ public class AuthViewModel: ObservableObject {
         )
     }
 
-    private func persistProfile(email: String?, name: String?) {
-        if let email, !email.isEmpty {
-            _ = sessionStore.save(
-                key: KeychainHelper.userEmailKey,
-                value: email
-            )
+    private var cachedProfileOwnerID: String? {
+        // Legacy caches were bound implicitly to the persisted session subject.
+        sessionStore.read(key: Self.profileOwnerKey)
+            ?? sessionStore.read(key: KeychainHelper.userIDKey)
+    }
+
+    private func persistProfile(ownerID: String, email: String?, name: String?) throws {
+        // Keychain fields are not a transaction. Invalidate the binding first,
+        // then bind only a fully written profile. Interruption/failure must not
+        // attribute old fields (or partially written new fields) to any subject.
+        guard sessionStore.save(key: Self.profileOwnerKey, value: "") else {
+            throw AuthLifecycleError.authenticatedSessionCouldNotBeSaved
         }
-        if let name, !name.isEmpty {
-            _ = sessionStore.save(
-                key: KeychainHelper.userNameKey,
-                value: name
-            )
+        for (key, value) in [(KeychainHelper.userEmailKey, email),
+                             (KeychainHelper.userNameKey, name)] {
+            if let value, !value.isEmpty {
+                guard sessionStore.save(key: key, value: value) else {
+                    throw AuthLifecycleError.authenticatedSessionCouldNotBeSaved
+                }
+            } else if sessionStore.read(key: key) != nil, !sessionStore.delete(key: key) {
+                throw AuthLifecycleError.credentialsCouldNotBeCleared
+            }
+        }
+        guard sessionStore.save(key: Self.profileOwnerKey, value: ownerID) else {
+            throw AuthLifecycleError.authenticatedSessionCouldNotBeSaved
         }
     }
 
@@ -1082,8 +1097,8 @@ public class AuthViewModel: ObservableObject {
         displayName: String?
     ) async throws {
         guestMigrationStage = .activation
+        try persistProfile(ownerID: marker.destinationUserID, email: marker.email, name: displayName)
         try persistAuthenticatedUserID(marker.destinationUserID)
-        persistProfile(email: marker.email, name: displayName)
         await DataClientFactory.unfreezeQueueForNewAuthenticatedSession(
             ownerID: marker.destinationUserID
         )
@@ -1268,8 +1283,10 @@ public class AuthViewModel: ObservableObject {
         }
 
         // Restore cached user info from Keychain
-        userEmail = sessionStore.read(key: KeychainHelper.userEmailKey)
-        userName = sessionStore.read(key: KeychainHelper.userNameKey)
+        userEmail = cachedProfileOwnerID == storedID
+            ? sessionStore.read(key: KeychainHelper.userEmailKey) : nil
+        userName = cachedProfileOwnerID == storedID
+            ? sessionStore.read(key: KeychainHelper.userNameKey) : nil
 
         return storedID
     }
