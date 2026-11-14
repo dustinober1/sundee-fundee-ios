@@ -39,6 +39,8 @@ final class ExportViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.categoryCounts["Workouts"], 1)
         XCTAssertEqual(viewModel.categoryCounts["One Rep Maxes"], 1)
         XCTAssertEqual(viewModel.categoryCounts["Cycle Settings"], 1)
+        XCTAssertEqual(viewModel.exportSections.count, RecordLifecycleRegistry.descriptors.count
+                       + RecordLifecycleRegistry.localSurfaces.count)
         XCTAssertNil(viewModel.exportedData)
     }
 
@@ -62,5 +64,28 @@ final class ExportViewModelTests: XCTestCase {
         let fileURL = viewModel.generateJSONFile()
         XCTAssertNotNil(fileURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL?.path ?? ""))
+    }
+
+    func testPartialExportIsVisibleAndRetryClearsFailure() async throws {
+        let client = MockCloudKitClient()
+        client.setFetchFailure(true, for: "Workout")
+        let viewModel = ExportViewModel(dataClient: client)
+
+        await viewModel.loadCategoryCountsIfNeeded()
+
+        XCTAssertGreaterThan(viewModel.failedSectionCount, 0)
+        XCTAssertEqual(
+            viewModel.exportSections.first { $0.id == "workout" }?.status,
+            .failed
+        )
+
+        client.setFetchFailure(false, for: "Workout")
+        await viewModel.retryFailedSections()
+
+        XCTAssertEqual(viewModel.failedSectionCount, 0)
+        XCTAssertEqual(
+            viewModel.exportSections.first { $0.id == "workout" }?.status,
+            .empty
+        )
     }
 }
