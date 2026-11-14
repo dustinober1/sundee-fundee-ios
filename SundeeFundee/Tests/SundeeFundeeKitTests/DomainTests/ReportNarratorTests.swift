@@ -126,7 +126,7 @@ final class ReportNarratorTests: XCTestCase {
 
         XCTAssertTrue(
             sentences.contains(
-                "Total training volume over this period was 128,500 (weight lifted × repetitions)."
+                "Total training volume over this period was 128,500 lb × reps (weight lifted × repetitions; confirmed units only)."
             ),
             "Volume needs a thousands separator and an explanation of what the number is, got: \(sentences)"
         )
