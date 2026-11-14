@@ -1,7 +1,7 @@
 # Sundee Fundee PRD v1.0 — Wave 0 Readiness Plan
 
 **Date:** 2026-11-13  
-**Status:** Proposed execution plan; implementation and release authorization remain separate  
+**Status:** Incremental implementation authorized; release authorization remains separate
 **Source:** `Sundee_Fundee_iOS_PRD_v1.0.md` (prepared 2026-11-11)  
 **PRD audit baseline:** `5263a6a`  
 **Current code baseline reviewed:** `cb83b08e` on `feature/prd-wave-0`
@@ -53,7 +53,7 @@ These findings are source review, not proof of production impact. Recheck line r
 
 ### 0.2 Draft and review architecture decisions
 
-Write short ADRs before changing shared contracts. Proposed defaults to review:
+ADR-01/02 and ADR-03's durability contract were accepted by the product owner on 2026-11-13. See [architecture decisions](../specs/2026-11-13-prd-wave-0-adr-proposals.md). The local-store engine remains deferred to a focused prototype. The summaries below describe the accepted direction, not completed implementation.
 
 #### ADR-01 — Weight representation
 
@@ -84,6 +84,8 @@ Write short ADRs before changing shared contracts. Proposed defaults to review:
 
 ### 0.3 Prepare P0 regression slices
 
+**SF-001 first slice (2026-11-13):** Two failing calibration regressions reproduced equivalent kg/lb maxes producing 75 kg versus 170 kg prescriptions, and the 45 lb starter being labeled 45 kg. A canonical `WeightQuantity` conversion boundary now fixes these paths without rewriting stored records. Five additional quantity tests cover equivalence, round trips, display stability, equipment rounding and scaling. The full package suite passed with 1,093 XCTest tests and 255 Swift Testing tests. Quantity tests share the already-listed calibration test source so they remain included in the checked-in Xcode test target without regenerating unrelated project/scheme files. SF-001 remains open for configurable calibration increments, explicit bodyweight/unloaded representation, legacy workout unit provenance, and the remaining end-to-end consumers.
+
 | Slice | Requirements | First regression evidence |
 |---|---|---|
 | Weight quantity seam | SF-001 | Parameterized kg/lb equivalence, legacy max fixtures, starter rounding and unit-switch history tests |
@@ -106,7 +108,7 @@ This is a dependency order, not a release-date commitment.
 ## Wave 0 definition of done
 
 - [ ] PRD findings have current source references and a verified / partially verified / not verified status.
-- [ ] ADR-01, ADR-02 and ADR-03 are reviewed and accepted before shared data-contract changes.
+- [x] ADR-01, ADR-02 and ADR-03's contract reviewed and accepted; storage-engine choice remains open.
 - [ ] Package and iOS simulator test results are recorded with nonzero executed counts.
 - [ ] XcodeGen version and generated-project drift strategy are agreed; project generation is verified from a clean checkout.
 - [ ] First regression tests exist for SF-001, SF-002 and SF-003 before their production fixes begin.
