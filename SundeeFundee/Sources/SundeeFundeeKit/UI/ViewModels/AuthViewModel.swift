@@ -216,7 +216,8 @@ public class AuthViewModel: ObservableObject {
 
     public convenience init(
         authClient: AppleAuthClientProtocol = AppleAuthClient(),
-        dataClient: DataClientProtocol = DataClientFactory.shared.client
+        dataClient: DataClientProtocol = DataClientFactory.shared.client,
+        migrationStorageRoot: URL? = nil
     ) {
         _ = dataClient
         self.init(
@@ -231,7 +232,16 @@ public class AuthViewModel: ObservableObject {
             },
             localClientFactory: { LocalDataClient() },
             newGuestClientFactory: { LocalDataClient(newLifecycle: true) },
-            guestMigration: Self.defaultGuestMigration,
+            guestMigration: { source, destination, sourceOwnerID, destinationOwnerID, progress in
+                try await Self.defaultGuestMigration(
+                    source: source,
+                    destination: destination,
+                    sourceOwnerID: sourceOwnerID,
+                    destinationOwnerID: destinationOwnerID,
+                    progress: progress,
+                    storageRoot: migrationStorageRoot
+                )
+            },
             presenceCleanup: Self.defaultPresenceCleanup,
             localFreeze: Self.defaultLocalFreeze,
             restoreSessionOnInit: true
@@ -1199,32 +1209,45 @@ public class AuthViewModel: ObservableObject {
         ), recordType: "UserData")
     }
 
-    private nonisolated static func defaultGuestMigration(
+    internal nonisolated static func defaultGuestMigration(
         source: any DataClientProtocol,
         destination: any DataClientProtocol,
         sourceOwnerID: String,
         destinationOwnerID: String,
-        progress: @escaping @Sendable (GuestMigrationStage) async -> Void
+        progress: @escaping @Sendable (GuestMigrationStage) async -> Void,
+        storageRoot: URL? = nil
     ) async throws -> GuestMigrationResult {
         // This operation is called only under the auth lifecycle lock after a
         // .migrating marker was persisted/validated. No receipt means cleanup
         // never began, so a crash's preparation fences can safely be recovered.
+        // A non-nil storageRoot redirects the workout/presence files to an
+        // isolated location (used by tests); nil keeps the default production
+        // path, so default behavior is unchanged.
         let hasCleanupReceipt = try await (source as? LocalDataClient)?.migrationCleanupReceipt() != nil
         if source is LocalDataClient, !hasCleanupReceipt {
-            try WorkoutSessionStore.recoverInterruptedMigrationPreparation(ownerID: sourceOwnerID)
-            try await PresenceLocalStore.recoverInterruptedMigrationPreparation(ownerID: sourceOwnerID)
+            try WorkoutSessionStore.recoverInterruptedMigrationPreparation(
+                ownerID: sourceOwnerID, storageRoot: storageRoot
+            )
+            try await PresenceLocalStore.recoverInterruptedMigrationPreparation(
+                ownerID: sourceOwnerID, storageRoot: storageRoot
+            )
         }
-        let sourcePresenceStore = PresenceLocalStore(ownerID: sourceOwnerID)
+        let sourcePresenceStore = PresenceLocalStore(
+            ownerID: sourceOwnerID, baseDirectoryURL: storageRoot
+        )
         let destinationPresenceStore = PresenceLocalStore(
-            ownerID: destinationOwnerID
+            ownerID: destinationOwnerID, baseDirectoryURL: storageRoot
         )
         if !hasCleanupReceipt {
             try await migrateLegacyPresenceIfNeeded(
                 to: sourcePresenceStore,
-                ownerID: sourceOwnerID
+                ownerID: sourceOwnerID,
+                storageRoot: storageRoot
             )
         }
-        let sourceWorkouts = WorkoutSessionStore.production(ownerID: sourceOwnerID)
+        let sourceWorkouts = WorkoutSessionStore.production(
+            ownerID: sourceOwnerID, storageRoot: storageRoot
+        )
         let result = try await GuestDataMigrator(
             source: source,
             destination: destination,
@@ -1233,7 +1256,9 @@ public class AuthViewModel: ObservableObject {
             destinationPresenceStore: destinationPresenceStore,
             destinationPresenceOwnerID: destinationOwnerID,
             sourceWorkoutSessionStore: sourceWorkouts,
-            destinationWorkoutSessionStore: WorkoutSessionStore.production(ownerID: destinationOwnerID),
+            destinationWorkoutSessionStore: WorkoutSessionStore.production(
+                ownerID: destinationOwnerID, storageRoot: storageRoot
+            ),
             destinationID: destinationOwnerID,
             progress: progress
         ).migrate()
@@ -1262,12 +1287,20 @@ public class AuthViewModel: ObservableObject {
 
     private nonisolated static func migrateLegacyPresenceIfNeeded(
         to store: PresenceLocalStore,
-        ownerID: String
+        ownerID: String,
+        storageRoot: URL? = nil
     ) async throws {
-        let legacyURL = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SundeeFundee", isDirectory: true)
-            .appendingPathComponent("daily-presence.json")
+        let legacyURL: URL
+        if let storageRoot {
+            legacyURL = storageRoot
+                .appendingPathComponent("SundeeFundee", isDirectory: true)
+                .appendingPathComponent("daily-presence.json")
+        } else {
+            legacyURL = FileManager.default
+                .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("SundeeFundee", isDirectory: true)
+                .appendingPathComponent("daily-presence.json")
+        }
         try await store.migrateLegacyCache(
             from: legacyURL,
             ownerID: ownerID
