@@ -164,7 +164,8 @@ typealias GuestMigrationOperation = @Sendable (
     _ source: any DataClientProtocol,
     _ destination: any DataClientProtocol,
     _ sourceOwnerID: String,
-    _ destinationOwnerID: String
+    _ destinationOwnerID: String,
+    _ progress: @escaping @Sendable (GuestMigrationStage) async -> Void
 ) async throws -> GuestMigrationResult
 
 // MARK: - AuthViewModel
@@ -187,6 +188,11 @@ public class AuthViewModel: ObservableObject {
     @Published public var needsFeatureTour: Bool = false
     @Published public var isGuest: Bool = false
     @Published public private(set) var guestMigrationResult: GuestMigrationResult?
+    @Published public private(set) var guestMigrationStage: GuestMigrationStage?
+    @Published public private(set) var guestMigrationFailure: GuestMigrationFailure?
+    public var canRetryGuestMigration: Bool {
+        loadPendingGuestMigration()?.phase == .migrating && !isLoading
+    }
 
     public nonisolated static let guestUserID = "guest_local"
     nonisolated static let pendingGuestMigrationKey = "guest_migration_pending"
@@ -289,9 +295,11 @@ public class AuthViewModel: ObservableObject {
             return
         }
 
-        let wasGuest = isGuest
+        let pendingMigration = loadPendingGuestMigration()
+        let wasGuest = isGuest || pendingMigration != nil
         let migrationSession = sessionManager.session
-        let migrationSource: any DataClientProtocol = migrationSession.client
+        let migrationSource: any DataClientProtocol = pendingMigration == nil
+            ? migrationSession.client : localClientFactory()
 
         do {
             let result = try await authClient.signIn(scopes: [.fullName, .email])
@@ -306,7 +314,7 @@ public class AuthViewModel: ObservableObject {
 
             if wasGuest {
                 let marker = PendingGuestMigration(
-                    sourceOwnerID: migrationSession.ownerID,
+                    sourceOwnerID: pendingMigration?.sourceOwnerID ?? migrationSession.ownerID,
                     destinationUserID: result.userID,
                     email: email,
                     givenName: result.givenName ?? name,
@@ -322,7 +330,8 @@ public class AuthViewModel: ObservableObject {
                         migrationSource,
                         destination,
                         marker.sourceOwnerID,
-                        marker.destinationUserID
+                        marker.destinationUserID,
+                        migrationProgress()
                     )
                     guestMigrationResult = migrationResult
                     authLogger.info(
@@ -340,8 +349,7 @@ public class AuthViewModel: ObservableObject {
                         source: migrationSource,
                         ownerID: marker.sourceOwnerID
                     )
-                    self.errorMessage = "You're signed in. We couldn't copy your guest data yet — "
-                        + "it's still on this device. Try again later from Settings."
+                    reportMigrationFailure(error)
                     return
                 }
             } else {
@@ -375,6 +383,15 @@ public class AuthViewModel: ObservableObject {
 
     /// Signs in as a guest (local-only, no CloudKit, no Apple auth)
     public func continueAsGuest() {
+        if sessionStore.read(key: Self.pendingGuestMigrationKey) != nil,
+           loadPendingGuestMigration() == nil {
+            errorMessage = "Guest data recovery needs attention. Contact support before changing accounts."
+            return
+        }
+        guard loadPendingGuestMigration() == nil else {
+            errorMessage = "Finish recovering your guest data before starting another guest session. Retry from Settings or sign in with the original Apple account."
+            return
+        }
         guard !isLoading, sessionStore.read(key: Self.pendingAccountDeletionKey) == nil,
               loadPendingGuestMigration().map({ $0.phase == .migrating }) ?? true else {
             errorMessage = "Finish the pending account deletion before starting a guest session."
@@ -397,7 +414,11 @@ public class AuthViewModel: ObservableObject {
             client: localClient,
             ownerID: Self.guestUserID
         )
+        if newGuestClientFactory != nil { isLoading = true }
         Task {
+            defer {
+                if newGuestClientFactory != nil { isLoading = false }
+            }
             if newGuestClientFactory != nil {
                 try? await PresenceLocalStore.reopenForNewSession(ownerID: Self.guestUserID)
             }
@@ -424,6 +445,37 @@ public class AuthViewModel: ObservableObject {
         needsFeatureTour = !needsOnboarding && sessionStore.read(key: "feature_tour_complete") == nil
     }
 
+    /// Retries the persisted destination without offering an account switch.
+    public func retryGuestMigration() async {
+        guard canRetryGuestMigration else { return }
+        await restoreSession()
+    }
+
+    private func migrationProgress() -> @Sendable (GuestMigrationStage) async -> Void {
+        guestMigrationFailure = nil
+        guestMigrationStage = .preparing
+        return { [weak self] stage in
+            await self?.updateMigrationStage(stage)
+        }
+    }
+
+    private func updateMigrationStage(_ stage: GuestMigrationStage) {
+        guestMigrationStage = stage
+    }
+
+    private func reportMigrationFailure(_ error: any Error) {
+        let failure = (error as? GuestMigrationFailure)
+            ?? GuestMigrationFailure(stage: guestMigrationStage ?? .preparing,
+                                     category: nil, cleanupStarted: false)
+        guestMigrationFailure = failure
+        guestMigrationStage = nil
+        let category = failure.category.map { " (\($0))" } ?? ""
+        errorMessage = "\(failure.stage.rawValue)\(category) couldn't finish. "
+            + (failure.cleanupStarted
+                ? "Recovery evidence is retained on this device. Retry Guest Data Recovery before logging more workouts."
+                : "Your guest data is retained on this device. Check your connection and retry Guest Data Recovery in Settings. If it keeps failing, contact support; don't reinstall the app.")
+    }
+
     /// Marks onboarding as complete
     public func completeOnboarding() {
         _ = sessionStore.save(key: "onboarding_complete", value: "true")
@@ -440,9 +492,16 @@ public class AuthViewModel: ObservableObject {
 
     /// Signs out the current user
     public func signOut() {
+        guard !isLoading else { return }
+        isLoading = true
         Task {
+            defer { isLoading = false }
             await authClient.signOut()
-            try? await resetState()
+            do {
+                try await resetState()
+            } catch {
+                errorMessage = "Sign out couldn't finish. Please retry before changing accounts."
+            }
         }
     }
 
@@ -507,6 +566,8 @@ public class AuthViewModel: ObservableObject {
             errorMessage = nil
             needsOnboarding = false
             guestMigrationResult = nil
+            guestMigrationStage = nil
+            guestMigrationFailure = nil
         }
 
         guard clearLifecycleMarkers else { return }
@@ -526,6 +587,9 @@ public class AuthViewModel: ObservableObject {
     /// interruption cannot activate the destination account before local data
     /// has finished migrating.
     func restoreSession() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
         if (sessionStore.read(key: Self.pendingAccountDeletionKey) != nil
                 && loadPendingAccountDeletion() == nil)
             || (sessionStore.read(key: Self.pendingGuestMigrationKey) != nil
@@ -677,6 +741,7 @@ public class AuthViewModel: ObservableObject {
         }
         let accountSession = sessionManager.session
         await freezeClientForDeletion(accountSession.client, ownerID: marker.ownerID)
+        try await localFreeze(marker.ownerID)
 
         let existingCredentialState: AppleCredentialState?
         if marker.phase == .dataDeleted, !marker.isGuest {
@@ -688,7 +753,6 @@ public class AuthViewModel: ObservableObject {
         }
         let alreadyRevoked = existingCredentialState == .revoked
             || existingCredentialState == .notFound
-            || existingCredentialState == .transferred
 
         var authorization: AppleAuthResult?
         if !marker.isGuest, !alreadyRevoked {
@@ -771,7 +835,8 @@ public class AuthViewModel: ObservableObject {
                 source,
                 destination,
                 marker.sourceOwnerID,
-                marker.destinationUserID
+                marker.destinationUserID,
+                migrationProgress()
             )
             guestMigrationResult = migrationResult
             authLogger.info(
@@ -789,8 +854,7 @@ public class AuthViewModel: ObservableObject {
                 "❌ Resuming guest migration failed: \(error.localizedDescription)"
             )
             keepGuestSession(source: source, ownerID: marker.sourceOwnerID)
-            errorMessage = "We still couldn't copy your guest data. "
-                + "It's safe on this device, and we'll try again next time."
+            reportMigrationFailure(error)
         }
     }
 
@@ -799,7 +863,7 @@ public class AuthViewModel: ObservableObject {
     ) async throws {
         if marker.phase == .dataDeleted {
             let state = try await authClient.getCredentialState(forUserID: marker.destinationUserID)
-            if state == .revoked || state == .notFound || state == .transferred { return }
+            if state == .revoked || state == .notFound { return }
             let authorization = try await authClient.signIn(scopes: [])
             guard authorization.userID == marker.destinationUserID else {
                 throw AuthLifecycleError.pendingAccountDidNotMatch
@@ -824,6 +888,8 @@ public class AuthViewModel: ObservableObject {
             client: pendingDestination,
             ownerID: deletingMarker.destinationUserID
         )
+        try await localFreeze(deletingMarker.sourceOwnerID)
+        try await localFreeze(deletingMarker.destinationUserID)
 
         let result = try await authClient.signIn(scopes: [])
         guard result.userID == deletingMarker.destinationUserID else {
@@ -999,6 +1065,7 @@ public class AuthViewModel: ObservableObject {
         source: any DataClientProtocol,
         displayName: String?
     ) async throws {
+        guestMigrationStage = .activation
         try persistAuthenticatedUserID(marker.destinationUserID)
         persistProfile(email: marker.email, name: displayName)
         await DataClientFactory.unfreezeQueueForNewAuthenticatedSession(
@@ -1017,11 +1084,19 @@ public class AuthViewModel: ObservableObject {
             email: marker.email,
             name: displayName
         )
+        guestMigrationStage = nil
+        guestMigrationFailure = nil
         // Auth and its recovery marker have now committed. A retained cleanup
         // snapshot is no longer needed; a crash here is also covered by deletion.
-        try await (source as? LocalDataClient)?.discardMigrationCleanupReceipt(
-            destinationID: marker.destinationUserID
-        )
+        do {
+            try await (source as? LocalDataClient)?.discardMigrationCleanupReceipt(
+                destinationID: marker.destinationUserID
+            )
+        } catch {
+            // Activation has committed. Never fall back to an empty, frozen
+            // guest after removing its pending marker.
+            authLogger.error("Activated account retains cleanup evidence: \(String(describing: error))")
+        }
     }
 
     /// Fetches user's first name from CloudKit UserData record
@@ -1081,16 +1156,27 @@ public class AuthViewModel: ObservableObject {
         source: any DataClientProtocol,
         destination: any DataClientProtocol,
         sourceOwnerID: String,
-        destinationOwnerID: String
+        destinationOwnerID: String,
+        progress: @escaping @Sendable (GuestMigrationStage) async -> Void
     ) async throws -> GuestMigrationResult {
+        // This operation is called only under the auth lifecycle lock after a
+        // .migrating marker was persisted/validated. No receipt means cleanup
+        // never began, so a crash's preparation fences can safely be recovered.
+        let hasCleanupReceipt = try await (source as? LocalDataClient)?.migrationCleanupReceipt() != nil
+        if source is LocalDataClient, !hasCleanupReceipt {
+            try WorkoutSessionStore.recoverInterruptedMigrationPreparation(ownerID: sourceOwnerID)
+            try await PresenceLocalStore.recoverInterruptedMigrationPreparation(ownerID: sourceOwnerID)
+        }
         let sourcePresenceStore = PresenceLocalStore(ownerID: sourceOwnerID)
         let destinationPresenceStore = PresenceLocalStore(
             ownerID: destinationOwnerID
         )
-        try await migrateLegacyPresenceIfNeeded(
-            to: sourcePresenceStore,
-            ownerID: sourceOwnerID
-        )
+        if !hasCleanupReceipt {
+            try await migrateLegacyPresenceIfNeeded(
+                to: sourcePresenceStore,
+                ownerID: sourceOwnerID
+            )
+        }
         let sourceWorkouts = WorkoutSessionStore.production(ownerID: sourceOwnerID)
         let result = try await GuestDataMigrator(
             source: source,
@@ -1101,7 +1187,8 @@ public class AuthViewModel: ObservableObject {
             destinationPresenceOwnerID: destinationOwnerID,
             sourceWorkoutSessionStore: sourceWorkouts,
             destinationWorkoutSessionStore: WorkoutSessionStore.production(ownerID: destinationOwnerID),
-            destinationID: destinationOwnerID
+            destinationID: destinationOwnerID,
+            progress: progress
         ).migrate()
         return result
     }
