@@ -3,6 +3,37 @@ import XCTest
 @testable import SundeeFundeeKit
 
 final class LifecycleSafetyTests: XCTestCase {
+    func testDeletionDrainsAnOpeningJournalBeforeRemovingFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("owner.sqlite")
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let purged = DispatchSemaphore(value: 0)
+        let writer = Task.detached {
+            try await WorkoutSessionStore(url: url, beforeOpeningDatabase: {
+                entered.signal()
+                release.wait()
+            }).claimEffect(workoutID: "in-flight", key: "test")
+        }
+        guard await lifecycleWait(entered, seconds: 5) == .success else {
+            release.signal()
+            XCTFail("Writer did not reach the injected open suspension")
+            return
+        }
+        let deletion = Task.detached {
+            try await WorkoutSessionStore(url: url).purge()
+            purged.signal()
+        }
+        let earlyPurge = await lifecycleWait(purged, seconds: 0.5)
+        release.signal()
+        _ = await writer.result
+        try await deletion.value
+        XCTAssertEqual(earlyPurge, .timedOut, "Deletion must drain the in-flight file open")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path),
+                       "A previously checked open must not recreate a purged journal")
+    }
+
     @MainActor
     func testNewSnapshotProducerCannotPublishAfterDeletion() async throws {
         let previous = SharedSnapshotStore.defaults
@@ -360,6 +391,14 @@ final class LifecycleSafetyTests: XCTestCase {
         XCTAssertEqual(pending, 0)
         let frozen = await stale.isFrozen
         XCTAssertTrue(frozen)
+    }
+}
+
+private func lifecycleWait(_ semaphore: DispatchSemaphore, seconds: Double) async -> DispatchTimeoutResult {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(returning: semaphore.wait(timeout: .now() + seconds))
+        }
     }
 }
 
