@@ -219,10 +219,10 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
     /// Called automatically when connectivity returns.
     /// Can be called manually (e.g., on app foreground).
     public func flushQueue(allowBackoff: Bool = false) async {
-        guard sessionIsCurrent(), !isFlushing, !isLifecycleFrozen, !(await store.isFrozen) else { return }
+        guard !isFlushing else { return }
         isFlushing = true
-        inFlightOperations += 1
         defer { isFlushing = false }
+        do { try await beginLifecycleOperation() } catch { return }
         defer { endLifecycleOperation() }
 
         let mutations = await store.allMutations()
@@ -279,11 +279,16 @@ public actor SyncQueue: @preconcurrency DataClientProtocol, @unchecked Sendable 
     }
 
     private func beginLifecycleOperation() async throws {
-        guard sessionIsCurrent(), !isLifecycleFrozen, !(await store.isFrozen) else { throw SyncQueueError.lifecycleFrozen }
+        try store.operationBarrier.acquire()
+        guard sessionIsCurrent(), !isLifecycleFrozen, !(await store.isFrozen) else {
+            store.operationBarrier.release()
+            throw SyncQueueError.lifecycleFrozen
+        }
         inFlightOperations += 1
     }
 
     private func endLifecycleOperation() {
+        store.operationBarrier.release()
         inFlightOperations = max(0, inFlightOperations - 1)
         guard inFlightOperations == 0, !lifecycleWaiters.isEmpty else { return }
         let waiters = lifecycleWaiters
