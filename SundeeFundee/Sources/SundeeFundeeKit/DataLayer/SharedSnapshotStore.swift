@@ -69,6 +69,7 @@ public struct NextWorkoutSnapshot: Codable, Sendable, Equatable {
 public enum SharedSnapshotStore {
     private static let sessionLock = NSRecursiveLock()
     private static let sessionTokenKey = "snapshotSessionGeneration.v1"
+    private static let writesFrozenKey = "snapshotWritesFrozen.v1"
 
     public static var sessionToken: String {
         sessionLock.withLock { defaults?.string(forKey: sessionTokenKey) ?? "initial" }
@@ -78,7 +79,7 @@ public enum SharedSnapshotStore {
     /// session. Clearing snapshots and rejecting an old producer are atomic.
     public static func withSession(_ token: String, _ write: () -> Void) {
         sessionLock.withLock {
-            guard token == sessionToken else { return }
+            guard token == sessionToken, defaults?.bool(forKey: writesFrozenKey) != true else { return }
             write()
         }
     }
@@ -102,6 +103,9 @@ public enum SharedSnapshotStore {
     // MARK: - Cycle
 
     public static func writeCycle(_ snapshot: CyclePhaseSnapshot) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard defaults?.bool(forKey: writesFrozenKey) != true else { return }
         guard let defaults else { return }
         do {
             let data = try encoder().encode(snapshot)
@@ -117,6 +121,9 @@ public enum SharedSnapshotStore {
     }
 
     public static func writeReadiness(_ snapshot: DailyReadinessSnapshot) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard defaults?.bool(forKey: writesFrozenKey) != true else { return }
         guard let defaults else { return }
         do { defaults.set(try encoder().encode(snapshot), forKey: readinessKey) } catch { snapshotLogger.error("writeReadiness failed: \(error.localizedDescription)") }
     }
@@ -129,6 +136,9 @@ public enum SharedSnapshotStore {
     // MARK: - Active Workout State
 
     public static func writeActiveWorkoutState(_ state: ActiveWorkoutState?) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard defaults?.bool(forKey: writesFrozenKey) != true else { return }
         guard let defaults else { return }
         guard let state else {
             defaults.removeObject(forKey: activeWorkoutStateKey)
@@ -150,6 +160,9 @@ public enum SharedSnapshotStore {
     // MARK: - Next Workout
 
     public static func writeNextWorkout(_ snapshot: NextWorkoutSnapshot) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard defaults?.bool(forKey: writesFrozenKey) != true else { return }
         guard let defaults else { return }
         do {
             defaults.set(try encoder().encode(snapshot), forKey: nextWorkoutKey)
@@ -164,6 +177,23 @@ public enum SharedSnapshotStore {
     }
 
     // MARK: - Test helpers
+
+    /// Deletion/sign-out blocks even producers created after invalidation.
+    /// Generation checks alone only reject previously-created producers.
+    public static func freezeAccountSnapshots() {
+        sessionLock.withLock {
+            defaults?.set(true, forKey: writesFrozenKey)
+            clearAccountSnapshots()
+        }
+    }
+
+    /// Only an explicitly activated, non-deleting account may reopen writes.
+    public static func beginAccountSession() {
+        sessionLock.withLock {
+            clearAccountSnapshots()
+            defaults?.set(false, forKey: writesFrozenKey)
+        }
+    }
 
     /// Removes account-derived values from the shared widget/intent cache.
     /// Preferences intentionally remain device-wide; data snapshots do not.
