@@ -68,9 +68,13 @@ public struct PendingMutation: Codable, Sendable, Identifiable, Equatable {
 public actor SyncQueueStore {
     // MARK: - Properties
 
+    private static let storageKey = "sync_queue_pending_mutations"
+    private static let stuckStorageKey = "sync_queue_stuck_mutations"
+    private static let lifecycleFrozenStorageKey = "sync_queue_lifecycle_frozen"
+    private static let lifecycleGenerationKey = "sync_queue_lifecycle_generation"
+    private let lifecycleGeneration: String
+
     private let userDefaults: UserDefaults
-    private let storageKey = "sync_queue_pending_mutations"
-    private let stuckStorageKey = "sync_queue_stuck_mutations"
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
@@ -81,39 +85,54 @@ public actor SyncQueueStore {
     /// active queue. Persisted under a separate key so they survive restarts
     /// and can be surfaced in diagnostics UI.
     private var stuck: [PendingMutation]
+    private var isLifecycleFrozen: Bool
+    public nonisolated let lifecycleFrozenAtInitialization: Bool
 
     // MARK: - Initialization
 
-    public init(userDefaults: UserDefaults = .standard) {
-        self.userDefaults = userDefaults
-        self.encoder = JSONEncoder()
+    public init(userDefaults: UserDefaults = .standard, initiallyFrozen: Bool = false) {
+        let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        self.decoder = JSONDecoder()
+        let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        let frozen = initiallyFrozen
+            || userDefaults.bool(forKey: Self.lifecycleFrozenStorageKey)
+        let loadedMutations: [PendingMutation]
+        let loadedStuck: [PendingMutation]
 
-        // Load from disk
-        if let data = userDefaults.data(forKey: storageKey) {
+        if let data = userDefaults.data(forKey: Self.storageKey) {
             do {
-                self.mutations = try decoder.decode([PendingMutation].self, from: data)
+                loadedMutations = try decoder.decode([PendingMutation].self, from: data)
             } catch {
-                // Corrupted data — clear and start fresh
-                // Corrupted queue data — clear and rebuild on next mutation
-                self.mutations = []
-                userDefaults.removeObject(forKey: storageKey)
+                // Corrupted queue data — clear and rebuild on next mutation.
+                loadedMutations = []
+                userDefaults.removeObject(forKey: Self.storageKey)
             }
         } else {
-            self.mutations = []
+            loadedMutations = []
         }
 
-        if let stuckData = userDefaults.data(forKey: stuckStorageKey) {
+        if let stuckData = userDefaults.data(forKey: Self.stuckStorageKey) {
             do {
-                self.stuck = try decoder.decode([PendingMutation].self, from: stuckData)
+                loadedStuck = try decoder.decode([PendingMutation].self, from: stuckData)
             } catch {
-                self.stuck = []
-                userDefaults.removeObject(forKey: stuckStorageKey)
+                loadedStuck = []
+                userDefaults.removeObject(forKey: Self.stuckStorageKey)
             }
         } else {
-            self.stuck = []
+            loadedStuck = []
+        }
+
+        self.userDefaults = userDefaults
+        self.lifecycleGeneration = userDefaults.string(forKey: Self.lifecycleGenerationKey) ?? ""
+        self.encoder = encoder
+        self.decoder = decoder
+        self.lifecycleFrozenAtInitialization = frozen
+        self.isLifecycleFrozen = frozen
+        self.mutations = loadedMutations
+        self.stuck = loadedStuck
+        if initiallyFrozen {
+            userDefaults.set(true, forKey: Self.lifecycleFrozenStorageKey)
         }
     }
 
@@ -131,6 +150,7 @@ public actor SyncQueueStore {
 
     /// Appends a new mutation and persists to disk.
     public func append(_ mutation: PendingMutation) {
+        guard !isFrozen else { return }
         mutations.append(mutation)
         persistToDisk()
     }
@@ -143,6 +163,7 @@ public actor SyncQueueStore {
 
     /// Increments the attempt counter for mutations with the given IDs and persists.
     public func incrementAttempts(ids: Set<UUID>, lastAttemptAt: Date = Date()) {
+        guard !isFrozen else { return }
         for index in mutations.indices {
             if ids.contains(mutations[index].id) {
                 mutations[index].attempts += 1
@@ -155,7 +176,32 @@ public actor SyncQueueStore {
     /// Removes all pending mutations and clears disk storage.
     public func removeAll() {
         mutations = []
-        userDefaults.removeObject(forKey: storageKey)
+        userDefaults.removeObject(forKey: Self.storageKey)
+    }
+
+    /// Persists the replay/write barrier before dropping both active and stuck
+    /// entries. The barrier survives construction of a new queue after relaunch.
+    public func freezeAndPurge() {
+        isLifecycleFrozen = true
+        userDefaults.set(true, forKey: Self.lifecycleFrozenStorageKey)
+        mutations = []
+        stuck = []
+        userDefaults.removeObject(forKey: Self.storageKey)
+        userDefaults.removeObject(forKey: Self.stuckStorageKey)
+    }
+
+    /// Only an explicit, successful new Apple sign-in may reopen a previously
+    /// deleted owner's queue. Existing queue actors remain frozen in memory.
+    public func unfreezeForNewAuthenticatedSession() {
+        // This store remains stale. Only a newly constructed session may use
+        // the new generation; removing a tombstone must not revive old actors.
+        userDefaults.set(UUID().uuidString, forKey: Self.lifecycleGenerationKey)
+        userDefaults.removeObject(forKey: Self.lifecycleFrozenStorageKey)
+    }
+
+    public var isFrozen: Bool {
+        isLifecycleFrozen || userDefaults.bool(forKey: Self.lifecycleFrozenStorageKey)
+            || lifecycleGeneration != (userDefaults.string(forKey: Self.lifecycleGenerationKey) ?? "")
     }
 
     // MARK: - Stuck Mutations
@@ -168,7 +214,7 @@ public actor SyncQueueStore {
     /// Moves the given mutations out of `pending` into `stuck` and persists both.
     /// IDs not found in `pending` are ignored.
     public func moveToStuck(ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
+        guard !isFrozen, !ids.isEmpty else { return }
         let moved = mutations.filter { ids.contains($0.id) }
         guard !moved.isEmpty else { return }
         mutations.removeAll { ids.contains($0.id) }
@@ -179,25 +225,28 @@ public actor SyncQueueStore {
 
     /// Clears all stuck mutations (e.g. after the user acknowledges them).
     public func clearStuck() {
+        guard !isFrozen else { return }
         stuck = []
-        userDefaults.removeObject(forKey: stuckStorageKey)
+        userDefaults.removeObject(forKey: Self.stuckStorageKey)
     }
 
     // MARK: - Private
 
     private func persistToDisk() {
+        guard !isFrozen else { return }
         do {
             let data = try encoder.encode(mutations)
-            userDefaults.set(data, forKey: storageKey)
+            userDefaults.set(data, forKey: Self.storageKey)
         } catch {
             // Persistence failure — mutations will be lost on restart but app continues
         }
     }
 
     private func persistStuckToDisk() {
+        guard !isFrozen else { return }
         do {
             let data = try encoder.encode(stuck)
-            userDefaults.set(data, forKey: stuckStorageKey)
+            userDefaults.set(data, forKey: Self.stuckStorageKey)
         } catch {
             // Persistence failure — stuck mutations may be lost on restart
         }
