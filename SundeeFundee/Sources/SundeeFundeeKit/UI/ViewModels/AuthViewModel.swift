@@ -554,8 +554,21 @@ public class AuthViewModel: ObservableObject {
     // MARK: - Private Methods
 
     /// Resets the authentication state and clears stored credentials
+    ///
+    /// Local account files are frozen for the current owner before credentials
+    /// are cleared. The `DataClientFactory` lease only covers the active data
+    /// client — retained or delayed `WorkoutSessionStore`/`PresenceLocalStore`
+    /// writers (whose lifetimes are independent of the factory lease) must be
+    /// blocked by the persisted file fence, not by the session lease.
     private func resetState(clearLifecycleMarkers: Bool = false) async throws {
-        // Clear Keychain
+        // Capture the owner before credentials are cleared so local files can
+        // be frozen for the duration of credential cleanup.
+        let ownerID = sessionManager.session.ownerID
+        try await localFreeze(ownerID)
+
+        // Clear every Keychain credential before resetting published state.
+        // A deletion failure throws before state is reset, so the session
+        // stays authenticated and retryable instead of being partway cleared.
         for key in [KeychainHelper.userIDKey, KeychainHelper.userEmailKey,
                     KeychainHelper.userNameKey, Self.profileOwnerKey,
                     "onboarding_complete", "feature_tour_complete"] {
