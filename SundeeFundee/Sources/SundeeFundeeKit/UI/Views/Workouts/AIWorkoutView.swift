@@ -624,7 +624,7 @@ struct AIWorkoutView: View {
                     Label("\(exercise.reps) reps", systemImage: "repeat")
 
                     if let weight = exercise.weightKg, weight > 0 {
-                        Label("\(Int(weight)) lb", systemImage: "scalemass")
+                        Label("\(weight.formatted()) kg", systemImage: "scalemass")
                     }
 
                     if let pct = exercise.percentageOfMax {
