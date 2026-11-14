@@ -3,6 +3,24 @@ import XCTest
 @testable import SundeeFundeeKit
 
 final class LifecycleSafetyTests: XCTestCase {
+    func testGuestDeletionDoesNotRequirePublicCloudKitAccess() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let local = LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!)
+        let unavailablePublic = MockCloudKitClient()
+        for descriptor in RecordLifecycleRegistry.publicOwnerDeletionDescriptors {
+            unavailablePublic.setFetchFailure(true, for: descriptor.cloudKitRecordType)
+        }
+        try await local.save(EnrolledProgramRecord(id: "guest", name: "Guest", isActive: true),
+                             recordType: "EnrolledProgramRecord")
+        try await AccountDeletionCoordinator(
+            ownerID: "guest_local", accountClient: local, publicClient: unavailablePublic,
+            includePublicRecords: false
+        ).deleteData()
+        let names = await local.persistedRecordTypeNames()
+        XCTAssertTrue(names.isEmpty)
+    }
+
     func testPublicWriterUsesOwnerFreezeWithoutPrivateQueueReplay() async throws {
         let suite = "LifecycleSafety.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
