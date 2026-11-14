@@ -58,6 +58,13 @@ comparison, stage/failure UI, recovery action and artifact references.
    repeatedly or foreground the app. Only one lifecycle operation proceeds; no
    late callback activates the wrong account. During sign-out, restore cannot
    reauthenticate the previous account.
+7. **Profile isolation:** prime A's cached name/email, then sign in to B whose
+   Apple authorization omits those fields. B must show B's existing profile or
+   neutral fallback, never A's details, immediately and after relaunch. In an
+   instrumented disposable build, fail profile-field removal and the final
+   subject write separately: no new account activation on failure; relaunch
+   must not attribute a partial/new profile to the old session. Keychain fault
+   injection is automated evidence, not reproducible by toggling connectivity.
 
 Stage-specific storage failures/corruption require an instrumented disposable
 debug build; the normal UI cannot deterministically inject disk-full or
