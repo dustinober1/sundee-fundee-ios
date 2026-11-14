@@ -185,6 +185,7 @@ public class AuthViewModel: ObservableObject {
     @Published public var needsOnboarding: Bool = false
     @Published public var needsFeatureTour: Bool = false
     @Published public var isGuest: Bool = false
+    @Published public private(set) var guestMigrationResult: GuestMigrationResult?
 
     public nonisolated static let guestUserID = "guest_local"
     nonisolated static let pendingGuestMigrationKey = "guest_migration_pending"
@@ -218,7 +219,7 @@ public class AuthViewModel: ObservableObject {
                 CloudKitClient(containerIdentifier: "iCloud.com.sundeefundee.app")
             },
             publicClientFactory: {
-                DataClientFactory.publicChallengeClient()
+                DataClientFactory.publicChallengeClient(forLifecycleCleanup: true)
             },
             localClientFactory: { LocalDataClient() },
             newGuestClientFactory: { LocalDataClient(newLifecycle: true) },
@@ -235,7 +236,7 @@ public class AuthViewModel: ObservableObject {
         sessionManager: any AuthDataSessionManaging,
         destinationClientFactory: @escaping @Sendable () -> any DataClientProtocol,
         publicClientFactory: @escaping @Sendable () -> any DataClientProtocol = {
-            DataClientFactory.publicChallengeClient()
+            DataClientFactory.publicChallengeClient(forLifecycleCleanup: true)
         },
         localClientFactory: @escaping @Sendable () -> any DataClientProtocol,
         newGuestClientFactory: (@Sendable () -> any DataClientProtocol)? = nil,
@@ -322,6 +323,7 @@ public class AuthViewModel: ObservableObject {
                         marker.sourceOwnerID,
                         marker.destinationUserID
                     )
+                    guestMigrationResult = migrationResult
                     authLogger.info(
                         "✅ Migrated \(migrationResult.totalCount) guest records to CloudKit"
                     )
@@ -452,6 +454,13 @@ public class AuthViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        if (sessionStore.read(key: Self.pendingAccountDeletionKey) != nil
+                && loadPendingAccountDeletion() == nil)
+            || (sessionStore.read(key: Self.pendingGuestMigrationKey) != nil
+                && loadPendingGuestMigration() == nil) {
+            errorMessage = "An account recovery record could not be read. Contact support before deleting data."
+            return
+        }
 
         do {
             if let pendingMigration = loadPendingGuestMigration() {
@@ -492,6 +501,7 @@ public class AuthViewModel: ObservableObject {
             userName = nil
             errorMessage = nil
             needsOnboarding = false
+            guestMigrationResult = nil
         }
 
         guard clearLifecycleMarkers else { return }
@@ -756,6 +766,7 @@ public class AuthViewModel: ObservableObject {
                 marker.sourceOwnerID,
                 marker.destinationUserID
             )
+            guestMigrationResult = migrationResult
             authLogger.info(
                 "✅ Resumed migration of \(migrationResult.totalCount) guest records to CloudKit"
             )
