@@ -6,6 +6,234 @@ import Testing
 @Suite("Auth view model guest conversion", .serialized)
 @MainActor
 struct AuthViewModelTests {
+    @Test("real local migration receipt survives auth activation failures and relaunch",
+          arguments: [KeychainHelper.userIDKey, AuthViewModel.pendingGuestMigrationKey])
+    func localReceiptAndAuthActivationComposition(_ failingKey: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "AuthMigrationComposition.\(UUID().uuidString)"
+        let destinationOwner = "migration-composition-\(UUID().uuidString)"
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            UserDefaults(suiteName: DataClientFactory.syncQueueSuiteName(for: destinationOwner))?
+                .removePersistentDomain(forName: DataClientFactory.syncQueueSuiteName(for: destinationOwner))
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = try Self.localClient(suite: suite)
+        try await source.save(makeWorkout(), recordType: "Workout")
+        let sourceURL = root.appendingPathComponent("source.sqlite")
+        let destinationURL = root.appendingPathComponent("destination.sqlite")
+        let sourceJournal = WorkoutSessionStore(url: sourceURL)
+        _ = try await sourceJournal.claimEffect(workoutID: "guest-workout", key: "completion")
+        let presence = DailyPresenceRecord(dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
+                                           firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400))
+        let guestPresence = PresenceLocalStore(ownerID: AuthViewModel.guestUserID, baseDirectoryURL: root)
+        _ = try await guestPresence.save(presence, ownerID: AuthViewModel.guestUserID)
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: AuthViewModel.guestUserID)
+        if failingKey == KeychainHelper.userIDKey { store.failedSaveKey = failingKey }
+        else { store.failedDeleteKey = failingKey }
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: destinationOwner))
+        let migration: GuestMigrationOperation = { source, destination, sourceOwner, owner, progress in
+            try await GuestDataMigrator(
+                source: source, destination: destination,
+                sourcePresenceStore: PresenceLocalStore(ownerID: sourceOwner, baseDirectoryURL: root),
+                sourcePresenceOwnerID: sourceOwner,
+                destinationPresenceStore: PresenceLocalStore(ownerID: owner, baseDirectoryURL: root),
+                destinationPresenceOwnerID: owner,
+                sourceWorkoutSessionStore: WorkoutSessionStore(url: sourceURL),
+                destinationWorkoutSessionStore: WorkoutSessionStore(url: destinationURL),
+                destinationID: owner, progress: progress
+            ).migrate()
+        }
+        func makeComposition() throws -> (AuthViewModel, TestAuthDataSessionManager) {
+            let reopenedSource = try Self.localClient(suite: suite)
+            let manager = TestAuthDataSessionManager(ownerID: AuthViewModel.guestUserID,
+                                                     client: reopenedSource)
+            return (AuthViewModel(
+                authClient: auth, sessionStore: store, sessionManager: manager,
+                destinationClientFactory: { destination },
+                publicClientFactory: { MockCloudKitClient() },
+                localClientFactory: { reopenedSource },
+                guestMigration: migration, presenceCleanup: { _ in },
+                restoreSessionOnInit: false), manager)
+        }
+        let (first, _) = try makeComposition()
+        first.isGuest = true
+        await first.signInWithApple()
+        #expect(first.isGuest)
+        #expect(first.guestMigrationFailure?.stage == .activation)
+        #expect(try await source.migrationCleanupReceipt() != nil)
+        #expect(try await source.fetchRawRecords(recordType: "Workout").isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: sourceURL.path))
+        store.failedSaveKey = nil
+        store.failedDeleteKey = nil
+        let (restored, manager) = try makeComposition()
+        await restored.restoreSession()
+        #expect(!restored.isGuest)
+        #expect(manager.session.ownerID == destinationOwner)
+        #expect(destination.recordCount(for: "Workout") == 1)
+        #expect(destination.recordCount(for: "UserData") == 1)
+        #expect(try await source.migrationCleanupReceipt() == nil)
+        let migratedClaims = try await WorkoutSessionStore(url: destinationURL).snapshot().completionClaims
+        #expect(migratedClaims == [WorkoutEffectClaim(workoutID: "guest-workout", effectKey: "completion")])
+        #expect(try await PresenceLocalStore(ownerID: destinationOwner, baseDirectoryURL: root)
+            .load(ownerID: destinationOwner) == [presence])
+        do {
+            _ = try await sourceJournal.claimEffect(workoutID: "stale", key: "completion")
+            Issue.record("Account activation must not revive the old guest journal")
+        } catch DataError.lifecycleFrozen {
+            // Receipt recovery must leave pre-cleanup producers fenced.
+        }
+    }
+
+    @Test("failed subject commit never attributes the new profile to the old session")
+    func failedSubjectCommitIsProfileIsolated() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        store.save(key: KeychainHelper.userNameKey, value: "Account A")
+        store.failedSaveKey = KeychainHelper.userIDKey
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: "account-b"))
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: source, destination: destination)
+        await viewModel.signInWithApple()
+        #expect(manager.session.ownerID == "account-a")
+        #expect(store.read(key: KeychainHelper.userIDKey) == "account-a")
+        let restored = makeViewModel(authClient: auth, sessionStore: store,
+                                     sessionManager: manager, source: source, destination: destination)
+        await restored.restoreSession()
+        #expect(restored.userID == "account-a")
+        #expect(restored.userName == nil)
+        #expect(restored.userEmail == nil)
+    }
+
+    @Test("migration activation failures retain the marker and retry stable destination records",
+          arguments: [KeychainHelper.userIDKey, AuthViewModel.pendingGuestMigrationKey])
+    func migrationActivationFailureRetainsRecovery(_ key: String) async throws {
+        let store = TestAuthSessionStore()
+        let source = MockCloudKitClient()
+        try await source.save(makeWorkout(), recordType: "Workout")
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let viewModel = makeViewModel(
+            authClient: TestAppleAuthClient(result: makeAuthResult()), sessionStore: store,
+            sessionManager: manager, source: source, destination: destination)
+        viewModel.continueAsGuest()
+        if key == KeychainHelper.userIDKey {
+            store.failedSaveKey = key
+        } else {
+            store.failedDeleteKey = key
+        }
+        await viewModel.signInWithApple()
+        #expect(viewModel.isGuest)
+        #expect(store.read(key: AuthViewModel.pendingGuestMigrationKey) != nil)
+        #expect(viewModel.guestMigrationFailure?.stage == .activation)
+        #expect(destination.recordCount(for: "Workout") == 1)
+        store.failedSaveKey = nil
+        store.failedDeleteKey = nil
+        await viewModel.retryGuestMigration()
+        #expect(!viewModel.isGuest)
+        #expect(manager.session.ownerID == "account-a")
+        #expect(destination.recordCount(for: "Workout") == 1)
+        #expect(destination.recordCount(for: "UserData") == 1)
+        #expect(store.read(key: AuthViewModel.pendingGuestMigrationKey) == nil)
+    }
+
+    @Test("data-deleted intent requires revocation proof, not transferred or unavailable state",
+          arguments: [AppleCredentialState.transferred, .authorized, .revoked, .notFound])
+    func deletionCredentialStateEvidence(_ state: AppleCredentialState) async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        store.save(key: AuthViewModel.pendingAccountDeletionKey, value:
+            """
+            {"ownerID":"account-a","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"dataDeleted"}
+            """)
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult(), failRevocation: true,
+                                      credentialState: state)
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: source, destination: destination)
+        await viewModel.restoreSession()
+        await viewModel.deleteAccount()
+        let provedRevoked = state == .revoked || state == .notFound
+        #expect((store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil) == provedRevoked)
+        #expect(await auth.signInCount == (provedRevoked ? 0 : 1))
+        #expect(await auth.revokeCount == (provedRevoked ? 0 : 1))
+    }
+
+    @Test("unavailable deletion credential lookup cannot remove intent")
+    func unavailableDeletionCredentialStateRetainsIntent() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: AuthViewModel.pendingAccountDeletionKey, value:
+            """
+            {"ownerID":"account-a","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"dataDeleted"}
+            """)
+        let source = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult(), failRevocation: true,
+                                      credentialLookupFails: true)
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: source,
+                                      destination: LifecycleDestinationClient(markerProbe: { true }))
+        await viewModel.restoreSession()
+        await viewModel.deleteAccount()
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) != nil)
+        #expect(viewModel.errorMessage != nil)
+        #expect(await auth.signInCount == 1)
+    }
+
+    @Test("another Apple subject never inherits cached profile fields")
+    func accountSwitchDoesNotInheritProfile() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        store.save(key: KeychainHelper.userNameKey, value: "Account A")
+        store.save(key: KeychainHelper.userEmailKey, value: "a@example.com")
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: source)
+        let auth = TestAppleAuthClient(result: AppleAuthResult(
+            userID: "account-b", email: nil, fullName: nil, identityToken: nil,
+            authorizationCode: nil, authorizedScopes: []))
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: source, destination: destination)
+        await viewModel.signInWithApple()
+        #expect(viewModel.userID == "account-b")
+        #expect(viewModel.userName == nil)
+        #expect(viewModel.userEmail == nil)
+        #expect(store.read(key: KeychainHelper.userNameKey) == nil)
+        #expect(store.read(key: KeychainHelper.userEmailKey) == nil)
+        let restored = makeViewModel(authClient: auth, sessionStore: store,
+                                     sessionManager: manager, source: source, destination: destination)
+        await restored.restoreSession()
+        #expect(restored.userName == nil)
+        #expect(restored.userEmail == nil)
+    }
+
+    @Test("failed profile cleanup cannot commit a different Apple subject")
+    func accountSwitchProfileCleanupFailureBlocksActivation() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        store.save(key: KeychainHelper.userEmailKey, value: "a@example.com")
+        store.failedDeleteKey = KeychainHelper.userEmailKey
+        let source = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: source)
+        let viewModel = makeViewModel(
+            authClient: TestAppleAuthClient(result: AppleAuthResult(
+                userID: "account-b", email: nil, fullName: nil, identityToken: nil,
+                authorizationCode: nil, authorizedScopes: [])),
+            sessionStore: store, sessionManager: manager, source: source,
+            destination: LifecycleDestinationClient(markerProbe: { true }))
+        await viewModel.signInWithApple()
+        #expect(store.read(key: KeychainHelper.userIDKey) == "account-a")
+        #expect(manager.session.ownerID == "account-a")
+        #expect(viewModel.errorMessage != nil)
+    }
+
     @Test("Apple profile updates preserve legacy record names and first-sign-in names")
     func legacyAccountProfileIsUpdatedInPlace() async throws {
         let store = TestAuthSessionStore()
@@ -898,6 +1126,11 @@ struct AuthViewModelTests {
         #expect(viewModel.errorMessage != nil)
     }
 
+    private nonisolated static func localClient(suite: String) throws -> LocalDataClient {
+        guard let defaults = UserDefaults(suiteName: suite) else { throw WorkoutStoreError.unavailable }
+        return LocalDataClient(userDefaults: defaults)
+    }
+
     private func makeViewModel(
         authClient: TestAppleAuthClient,
         sessionStore: TestAuthSessionStore,
@@ -972,6 +1205,16 @@ enum PendingDeletionAuthorizationFailure: Sendable {
 private final class TestAuthSessionStore: AuthSessionStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: String] = [:]
+    var failedSaveKey: String? {
+        get { lock.withLock { saveFailure } }
+        set { lock.withLock { saveFailure = newValue } }
+    }
+    private var saveFailure: String?
+    var failedDeleteKey: String? {
+        get { lock.withLock { deleteFailure } }
+        set { lock.withLock { deleteFailure = newValue } }
+    }
+    private var deleteFailure: String?
 
     func read(key: String) -> String? {
         lock.withLock { values[key] }
@@ -979,14 +1222,20 @@ private final class TestAuthSessionStore: AuthSessionStoring, @unchecked Sendabl
 
     @discardableResult
     func save(key: String, value: String) -> Bool {
-        lock.withLock { values[key] = value }
-        return true
+        lock.withLock {
+            guard key != saveFailure else { return false }
+            values[key] = value
+            return true
+        }
     }
 
     @discardableResult
     func delete(key: String) -> Bool {
-        _ = lock.withLock { values.removeValue(forKey: key) }
-        return true
+        lock.withLock {
+            guard key != deleteFailure else { return false }
+            values.removeValue(forKey: key)
+            return true
+        }
     }
 }
 
@@ -1029,6 +1278,8 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
     private let failRevocation: Bool
     private let reauthenticationResult: AppleAuthResult?
     private let reauthenticationError: AuthError?
+    private let credentialState: AppleCredentialState
+    private let credentialLookupFails: Bool
     private(set) var signOutCount = 0
     private(set) var revokeCount = 0
     private(set) var signInCount = 0
@@ -1039,7 +1290,9 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
         reauthenticationResult: AppleAuthResult? = nil,
         reauthenticationError: AuthError? = nil,
         credentialGate: AuthSuspensionGate? = nil,
-        signOutGate: AuthSuspensionGate? = nil
+        signOutGate: AuthSuspensionGate? = nil,
+        credentialState: AppleCredentialState = .authorized,
+        credentialLookupFails: Bool = false
     ) {
         self.result = result
         self.failRevocation = failRevocation
@@ -1047,6 +1300,8 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
         self.reauthenticationError = reauthenticationError
         self.credentialGate = credentialGate
         self.signOutGate = signOutGate
+        self.credentialState = credentialState
+        self.credentialLookupFails = credentialLookupFails
     }
 
     func signIn(scopes: AppleAuthScope) async throws -> AppleAuthResult {
@@ -1064,7 +1319,8 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
 
     func getCredentialState(forUserID userID: String) async throws -> AppleCredentialState {
         await credentialGate?.suspend()
-        return .authorized
+        if credentialLookupFails { throw AuthError.authorizationFailed(underlying: nil) }
+        return credentialState
     }
 
     func signOut() async {
