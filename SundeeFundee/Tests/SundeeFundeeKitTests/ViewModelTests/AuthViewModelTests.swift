@@ -6,6 +6,97 @@ import Testing
 @Suite("Auth view model guest conversion", .serialized)
 @MainActor
 struct AuthViewModelTests {
+    @Test("explicit migration retry reports its failed category and keeps stable IDs")
+    func explicitMigrationRetry() async throws {
+        let store = TestAuthSessionStore()
+        let source = MockCloudKitClient()
+        try await source.save(makeWorkout(), recordType: "Workout")
+        let destination = LifecycleDestinationClient(failWorkoutSaves: true, markerProbe: { true })
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult())
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: source, destination: destination)
+        viewModel.continueAsGuest()
+        await viewModel.signInWithApple()
+        #expect(viewModel.guestMigrationFailure?.stage == .transferring)
+        #expect(viewModel.guestMigrationFailure?.category != nil)
+        #expect(viewModel.canRetryGuestMigration)
+        #expect(viewModel.guestMigrationStage == nil)
+        destination.failWorkoutSaves = false
+        await viewModel.retryGuestMigration()
+        #expect(viewModel.userID == "account-a")
+        #expect(viewModel.guestMigrationFailure == nil)
+        #expect(viewModel.guestMigrationStage == nil)
+        #expect(!viewModel.canRetryGuestMigration)
+        #expect(destination.recordCount(for: "Workout") == 1)
+        #expect(await auth.signInCount == 1, "Retry uses the persisted authorized destination")
+    }
+
+    @Test("sign-out takes the auth lock synchronously before its suspended work")
+    func signOutExcludesRestore() async {
+        let gate = AuthSuspensionGate()
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let source = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult(), signOutGate: gate)
+        let viewModel = makeViewModel(
+            authClient: auth, sessionStore: store, sessionManager: manager, source: source,
+            destination: LifecycleDestinationClient(markerProbe: { true }))
+        viewModel.signOut()
+        #expect(viewModel.isLoading)
+        await gate.waitUntilEntered()
+        await viewModel.restoreSession()
+        await viewModel.signInWithApple()
+        #expect(await auth.signInCount == 0)
+        await gate.release()
+        while viewModel.isLoading { await Task.yield() }
+        #expect(manager.session.ownerID == "signed-out")
+        #expect(!viewModel.isAuthenticated)
+    }
+
+    @Test("restore owns the auth operation until delayed credential checks finish")
+    func restoreExcludesSignOutAndDeletion() async throws {
+        let gate = AuthSuspensionGate()
+        let sessionStore = TestAuthSessionStore()
+        sessionStore.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult(), credentialGate: gate)
+        let viewModel = makeViewModel(authClient: auth, sessionStore: sessionStore,
+                                      sessionManager: manager, source: source, destination: destination)
+        let restore = Task { await viewModel.restoreSession() }
+        await gate.waitUntilEntered()
+        #expect(viewModel.isLoading)
+        viewModel.signOut()
+        await viewModel.deleteAccount()
+        await viewModel.signInWithApple()
+        #expect(sessionStore.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(await auth.signOutCount == 0)
+        #expect(await auth.signInCount == 0)
+        await gate.release()
+        await restore.value
+        #expect(manager.session.ownerID == "account-a")
+        #expect(!viewModel.isLoading)
+    }
+
+    @Test("corrupt migration marker cannot be bypassed by guest entry")
+    func corruptMigrationBlocksGuestEntry() {
+        let store = TestAuthSessionStore()
+        store.save(key: AuthViewModel.pendingGuestMigrationKey, value: "corrupt")
+        let source = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let viewModel = makeViewModel(
+            authClient: TestAppleAuthClient(result: makeAuthResult()), sessionStore: store,
+            sessionManager: manager, source: source,
+            destination: LifecycleDestinationClient(markerProbe: { true }))
+        viewModel.continueAsGuest()
+        #expect(!viewModel.isAuthenticated)
+        #expect(manager.session.ownerID == "signed-out")
+        #expect(viewModel.errorMessage != nil)
+    }
+
     @Test("direct Apple conversion marks migration pending before upload and activates after success")
     func directGuestConversionActivatesOnlyAfterMigration() async throws {
         let sessionStore = TestAuthSessionStore()
@@ -789,10 +880,11 @@ struct AuthViewModelTests {
             destinationClientFactory: { destination },
             publicClientFactory: { publicClient },
             localClientFactory: { source },
-            guestMigration: { source, destination, _, _ in
+            guestMigration: { source, destination, _, _, progress in
                 try await GuestDataMigrator(
                     source: source,
-                    destination: destination
+                    destination: destination,
+                    progress: progress
                 ).migrate()
             },
             presenceCleanup: presenceCleanup,
@@ -897,6 +989,8 @@ private final class TestAuthDataSessionManager: AuthDataSessionManaging, @unchec
 }
 
 private actor TestAppleAuthClient: AppleAuthClientProtocol {
+    private let credentialGate: AuthSuspensionGate?
+    private let signOutGate: AuthSuspensionGate?
     private let result: AppleAuthResult
     private let failRevocation: Bool
     private let reauthenticationResult: AppleAuthResult?
@@ -909,12 +1003,16 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
         result: AppleAuthResult,
         failRevocation: Bool = false,
         reauthenticationResult: AppleAuthResult? = nil,
-        reauthenticationError: AuthError? = nil
+        reauthenticationError: AuthError? = nil,
+        credentialGate: AuthSuspensionGate? = nil,
+        signOutGate: AuthSuspensionGate? = nil
     ) {
         self.result = result
         self.failRevocation = failRevocation
         self.reauthenticationResult = reauthenticationResult
         self.reauthenticationError = reauthenticationError
+        self.credentialGate = credentialGate
+        self.signOutGate = signOutGate
     }
 
     func signIn(scopes: AppleAuthScope) async throws -> AppleAuthResult {
@@ -931,11 +1029,13 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
     }
 
     func getCredentialState(forUserID userID: String) async throws -> AppleCredentialState {
-        .authorized
+        await credentialGate?.suspend()
+        return .authorized
     }
 
     func signOut() async {
         signOutCount += 1
+        await signOutGate?.suspend()
     }
 
     func revokeToken(authorizationCode: Data?) async throws {
@@ -943,6 +1043,22 @@ private actor TestAppleAuthClient: AppleAuthClientProtocol {
         if failRevocation {
             throw AuthError.authorizationFailed(underlying: nil)
         }
+    }
+}
+
+private actor AuthSuspensionGate {
+    private var entered = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    func suspend() async {
+        entered = true
+        await withCheckedContinuation { continuation = $0 }
+    }
+    func waitUntilEntered() async {
+        while !entered { await Task.yield() }
+    }
+    func release() {
+        continuation?.resume()
+        continuation = nil
     }
 }
 
