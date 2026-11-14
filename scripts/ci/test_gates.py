@@ -50,6 +50,14 @@ class TestCountGateTests(unittest.TestCase):
         self.assertEqual(counts(
             "Test Suite 'Selected tests' passed at today.\n Executed 1 test, with 0 failures"), (1, 0))
 
+    def test_skipped_tests_cannot_satisfy_xctest_floor(self):
+        self.assertEqual(counts(
+            "Test Suite 'Selected tests' passed at today.\n"
+            " Executed 1108 tests, with 7 tests skipped and 0 failures"), (1101, 0))
+        self.assertEqual(counts(
+            "Test Suite 'All tests' passed at today.\n"
+            " Executed 1000 tests, with 1000 tests skipped and 0 failures"), (0, 0))
+
 
 class ProjectParityTests(unittest.TestCase):
     def test_moved_and_added_tests_are_detected_without_source_mutation(self):
