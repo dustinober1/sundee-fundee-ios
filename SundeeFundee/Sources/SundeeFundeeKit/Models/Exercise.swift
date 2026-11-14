@@ -67,8 +67,8 @@ public struct ExerciseSet: Equatable, Codable, Identifiable, Sendable {
     /// volume calculations in `Workout.totalVolume`, `ChallengeEngine`,
     /// `PlateauDetector`, and `ChartDataAggregator`.
     public var volumeWeight: Double {
-        if let completed = completedWeight, completed > 0 {
-            return completed
+        if let completed = completedWeight {
+            return max(0, completed)
         }
         return prescribedWeight > 0 ? prescribedWeight : 0
     }
@@ -84,6 +84,13 @@ public struct Exercise: Equatable, Codable, Identifiable, Sendable {
     public var notes: String?
     public var restMinutes: Double
     public var grouping: ExerciseGrouping?
+
+    /// Body mass is never counted as external resistance.
+    public func load(for set: ExerciseSet, unit: WeightUnit) -> MovementLoad {
+        let weight = set.completedWeight ?? set.prescribedWeight
+        if weight > 0 { return .external(WeightQuantity(value: weight, unit: unit)) }
+        return bodyweight > 0 ? .bodyweight : .unloaded
+    }
 
     public init(
         id: String,
