@@ -4,6 +4,11 @@
 Scope is SF-003/SF-004 and lifecycle export/queue/projection integration, **not
 training intelligence or release approval**.
 
+Subsequent bounded review: [Profile isolation and activation recovery](phase-2-profile-isolation-audit.md)
+records a cross-subject cached-profile defect, its failure-first repair, and
+additional real-local-store/auth composition coverage. It also lists remaining
+independently executable audit work; this report is not exhaustive clearance.
+
 ## Acceptance traced to implementation
 
 | PRD criterion | Actual implementation/evidence | Disposition |
