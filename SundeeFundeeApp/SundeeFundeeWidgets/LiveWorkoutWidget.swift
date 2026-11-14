@@ -156,7 +156,7 @@ private struct LiveWorkoutLockScreenView: View {
             HStack(spacing: 12) {
                 Text(state.current?.setDisplayText ?? progressText(state.progress))
                 if let current = state.current {
-                    Text("\(current.prescribedRepsText) @ \(Int(current.prescribedWeight))")
+                    Text("\(current.prescribedRepsText) @ \(current.prescribedWeight, specifier: "%.1f") \(state.weightUnitRaw ?? "unit unconfirmed")")
                 }
             }
             .font(.subheadline)
