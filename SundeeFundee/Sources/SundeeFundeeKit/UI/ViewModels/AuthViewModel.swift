@@ -361,7 +361,7 @@ public class AuthViewModel: ObservableObject {
                 )
                 try WorkoutSessionStore.reopenForNewSession(ownerID: result.userID)
                 try await PresenceLocalStore.reopenForNewSession(ownerID: result.userID)
-                SharedSnapshotStore.clearAccountSnapshots()
+                SharedSnapshotStore.beginAccountSession()
                 sessionManager.activate(
                     client: destination,
                     ownerID: result.userID
@@ -397,7 +397,7 @@ public class AuthViewModel: ObservableObject {
             errorMessage = "Finish the pending account deletion before starting a guest session."
             return
         }
-        SharedSnapshotStore.clearAccountSnapshots()
+        SharedSnapshotStore.beginAccountSession()
         let localClient: any DataClientProtocol
         if let newGuestClientFactory {
             do {
@@ -494,6 +494,7 @@ public class AuthViewModel: ObservableObject {
     public func signOut() {
         guard !isLoading else { return }
         isLoading = true
+        SharedSnapshotStore.freezeAccountSnapshots()
         Task {
             defer { isLoading = false }
             await authClient.signOut()
@@ -594,7 +595,7 @@ public class AuthViewModel: ObservableObject {
                 && loadPendingAccountDeletion() == nil)
             || (sessionStore.read(key: Self.pendingGuestMigrationKey) != nil
                 && loadPendingGuestMigration() == nil) {
-            SharedSnapshotStore.clearAccountSnapshots()
+            SharedSnapshotStore.freezeAccountSnapshots()
             errorMessage = "An account recovery record could not be read. Contact support before changing accounts."
             return
         }
@@ -603,6 +604,7 @@ public class AuthViewModel: ObservableObject {
             case .migrating:
                 await resumePendingGuestMigration(pendingMigration)
             case .deleting, .dataDeleted:
+                SharedSnapshotStore.freezeAccountSnapshots()
                 let source = localClientFactory()
                 keepGuestSession(source: source, ownerID: pendingMigration.sourceOwnerID)
                 await freezeClientForDeletion(
@@ -612,6 +614,13 @@ public class AuthViewModel: ObservableObject {
                 await DataClientFactory.freezeAndPurgeQueue(
                     ownerID: pendingMigration.destinationUserID
                 )
+                do {
+                    try await localFreeze(pendingMigration.sourceOwnerID)
+                    try await localFreeze(pendingMigration.destinationUserID)
+                } catch {
+                    errorMessage = "Local deletion recovery couldn't be locked. Retry Delete Account before logging more workouts."
+                    return
+                }
                 errorMessage = "Account deletion is waiting to finish. "
                     + "Retry Delete Account from Settings."
             }
@@ -629,7 +638,7 @@ public class AuthViewModel: ObservableObject {
             // Restore guest state and local data client if this was a guest session
             if userID == AuthViewModel.guestUserID {
                 isGuest = true
-                SharedSnapshotStore.clearAccountSnapshots()
+                SharedSnapshotStore.beginAccountSession()
                 sessionManager.activate(
                     client: localClientFactory(),
                     ownerID: Self.guestUserID
@@ -662,7 +671,7 @@ public class AuthViewModel: ObservableObject {
 
             // If userName wasn't in Keychain, try fetching from CloudKit
             let restoredClient = destinationClientFactory()
-            SharedSnapshotStore.clearAccountSnapshots()
+            SharedSnapshotStore.beginAccountSession()
             sessionManager.activate(client: restoredClient, ownerID: userID)
             if userName == nil || userName?.isEmpty == true {
                 if let cloudName = await fetchUserNameFromCloudKit(
@@ -687,7 +696,7 @@ public class AuthViewModel: ObservableObject {
         _ marker: PendingAccountDeletion
     ) async {
         let client = marker.isGuest ? localClientFactory() : destinationClientFactory()
-        SharedSnapshotStore.clearAccountSnapshots()
+        SharedSnapshotStore.freezeAccountSnapshots()
         sessionManager.activateFrozen(client: client, ownerID: marker.ownerID)
         await freezeClientForDeletion(
             sessionManager.session.client,
@@ -700,6 +709,12 @@ public class AuthViewModel: ObservableObject {
         isAuthenticated = true
         needsOnboarding = false
         needsFeatureTour = false
+        do {
+            try await localFreeze(marker.ownerID)
+        } catch {
+            errorMessage = "Local deletion recovery couldn't be locked. Retry Delete Account before logging more workouts."
+            return
+        }
         errorMessage = "Account deletion is waiting to finish. "
             + "Retry Delete Account from Settings."
     }
@@ -709,7 +724,7 @@ public class AuthViewModel: ObservableObject {
         _ = sessionStore.delete(key: KeychainHelper.userEmailKey)
         _ = sessionStore.delete(key: KeychainHelper.userNameKey)
         _ = sessionStore.delete(key: "onboarding_complete")
-        SharedSnapshotStore.clearAccountSnapshots()
+        SharedSnapshotStore.freezeAccountSnapshots()
         sessionManager.activate(
             client: destinationClientFactory(),
             ownerID: "signed-out"
@@ -796,6 +811,7 @@ public class AuthViewModel: ObservableObject {
         _ client: any DataClientProtocol,
         ownerID: String
     ) async {
+        SharedSnapshotStore.freezeAccountSnapshots()
         SharedSnapshotStore.clear()
         if let writeController = client as? any LifecycleWriteControlling {
             await writeController.freezeWritesForLifecycle()
@@ -1074,7 +1090,7 @@ public class AuthViewModel: ObservableObject {
         guard sessionStore.delete(key: Self.pendingGuestMigrationKey) else {
             throw AuthLifecycleError.pendingMigrationCouldNotBeCleared
         }
-        SharedSnapshotStore.clearAccountSnapshots()
+        SharedSnapshotStore.beginAccountSession()
         sessionManager.activate(
             client: destination,
             ownerID: marker.destinationUserID
