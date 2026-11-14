@@ -7,12 +7,27 @@ public struct TrainHubView: View {
     @State private var showingNewWorkout = false
     @State private var showingAIWorkout = false
     @State private var quickWorkout: Workout?
+    @State private var recoverableWorkouts: [Workout] = []
+    @State private var recoveryError: String?
 
     public init() {}
 
     public var body: some View {
         NavigationStack {
             List {
+                if !recoverableWorkouts.isEmpty || recoveryError != nil {
+                    Section("Saved on this device") {
+                        ForEach(recoverableWorkouts) { workout in
+                            Button {
+                                quickWorkout = workout
+                            } label: {
+                                Label(workout.completedAt == nil ? "Resume \(workout.name)" : "Sync \(workout.name)",
+                                      systemImage: "arrow.clockwise")
+                            }
+                        }
+                        if let recoveryError { Text(recoveryError).foregroundStyle(AppTheme.Semantic.error) }
+                    }
+                }
                 Section("Start") {
                     Button {
                         Task {
@@ -87,7 +102,12 @@ public struct TrainHubView: View {
             }
             .task {
                 bestNextViewModel.updateGuestState(authViewModel.isGuest)
+                await loadRecovery()
             }
+            .onChange(of: quickWorkout == nil) { _, closed in
+                if closed { Task { await loadRecovery() } }
+            }
+            .task(id: authViewModel.userID) { await loadRecovery() }
             .onChange(of: authViewModel.isGuest) { _, isGuest in
                 bestNextViewModel.updateGuestState(isGuest)
             }
@@ -127,6 +147,20 @@ public struct TrainHubView: View {
                 }
             }
             #endif
+        }
+    }
+
+    private func loadRecovery() async {
+        let session = DataClientFactory.shared.session
+        recoverableWorkouts = []
+        recoveryError = nil
+        do {
+            let checkpoints = try await WorkoutSessionStore.production(ownerID: session.ownerID).recoverable()
+            guard DataClientFactory.shared.session.generation == session.generation else { return }
+            recoverableWorkouts = checkpoints.map(\.workout)
+        } catch {
+            guard DataClientFactory.shared.session.generation == session.generation else { return }
+            recoveryError = "Saved sessions could not be opened. Your data has not been discarded; contact support."
         }
     }
 }
