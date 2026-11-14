@@ -18,7 +18,7 @@ public struct LogWorkoutSetIntent: AppIntent {
     @Parameter(title: "Exercise")
     public var exercise: ExerciseCatalogEntity
 
-    @Parameter(title: "Weight")
+    @Parameter(title: "Weight (pounds)")
     public var weight: Double
 
     @Parameter(title: "Reps")
@@ -61,7 +61,7 @@ public struct LogWorkoutSetIntent: AppIntent {
         )
 
         if let idx = workouts.firstIndex(where: {
-            Calendar.current.isDate($0.date, inSameDayAs: todayStart) && $0.completedAt == nil
+            Calendar.current.isDate($0.date, inSameDayAs: todayStart) && $0.completedAt == nil && $0.weightUnit == .lbs
         }) {
             var updated = workouts[idx]
             updated.exercises.append(newExercise)
@@ -70,13 +70,14 @@ public struct LogWorkoutSetIntent: AppIntent {
             let quickLog = Workout(
                 date: todayStart,
                 name: "Quick Log",
-                exercises: [newExercise]
+                exercises: [newExercise],
+                weightUnit: .lbs
             )
             try await client.save(quickLog, recordType: "Workout")
         }
 
         return .result(
-            dialog: "Logged \(reps) × \(Int(weight)) on \(exercise.id)."
+            dialog: "Logged \(reps) × \(weight.formatted()) pounds on \(exercise.id)."
         )
     }
 }
