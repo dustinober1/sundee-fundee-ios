@@ -1,0 +1,181 @@
+import CloudKit
+import XCTest
+@testable import SundeeFundeeKit
+
+final class LifecycleSafetyTests: XCTestCase {
+    func testNewAuthenticationDoesNotReviveAnOldQueueStore() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let stale = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let deleting = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        await deleting.freezeAndPurge()
+        await deleting.unfreezeForNewAuthenticatedSession()
+        let fresh = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let oldFrozen = await stale.isFrozen
+        let newFrozen = await fresh.isFrozen
+        XCTAssertTrue(oldFrozen)
+        XCTAssertFalse(newFrozen)
+    }
+
+    func testAccountSwitchInvalidatesRetainedClient() async throws {
+        let ownerA = "LifecycleSafety.A.\(UUID().uuidString)"
+        let ownerB = "LifecycleSafety.B.\(UUID().uuidString)"
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: DataClientFactory.syncQueueSuiteName(for: ownerA))
+            UserDefaults.standard.removePersistentDomain(forName: DataClientFactory.syncQueueSuiteName(for: ownerB))
+        }
+        let remote = MockCloudKitClient()
+        let factory = DataClientFactory(client: remote)
+        factory.activate(client: remote, ownerID: ownerA)
+        let stale = factory.session.client
+        factory.activate(client: remote, ownerID: ownerB)
+        do {
+            try await stale.save(EnrolledProgramRecord(id: "late", name: "Late", isActive: true),
+                                 recordType: "EnrolledProgramRecord")
+            XCTFail("An old account's client must not accept writes")
+        } catch {}
+        XCTAssertEqual(remote.recordCount(for: "EnrolledProgramRecord"), 0)
+    }
+
+    func testPresencePurgeBlocksRetainedWriter() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stale = PresenceLocalStore(ownerID: "account", baseDirectoryURL: root)
+        let deleting = PresenceLocalStore(ownerID: "account", baseDirectoryURL: root)
+        try await deleting.purge()
+        do {
+            try await stale.importRecords([], ownerID: "account", markPending: true)
+            XCTFail("A stale presence cache must not be recreated after deletion")
+        } catch {}
+    }
+
+    func testLocalJournalAndClaimsAreIncludedInPortableExport() async throws {
+        let journal = WorkoutSessionStore()
+        _ = try await journal.claimEffect(workoutID: "workout", key: "analytics")
+        let data = await DataExportService(dataClient: MockCloudKitClient(),
+                                           workoutSessionStore: journal).exportAll()
+        XCTAssertEqual(data.exportSections.first { $0.id == "completion-claims" }?.recordCount, 1)
+        XCTAssertEqual(data.exportSections.first { $0.id == "completion-claims" }?.status, .complete)
+        XCTAssertEqual(data.exportSections.first { $0.id == "workout-journal" }?.status, .empty)
+    }
+
+    func testMigrationReceiptResumesAfterSourceJournalWasPurged() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = root.appendingPathComponent("guest.sqlite")
+        let destinationURL = root.appendingPathComponent("account.sqlite")
+        let source = LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!)
+        let destination = MockCloudKitClient()
+        let sourceJournal = WorkoutSessionStore(url: sourceURL)
+        _ = try await sourceJournal.claimEffect(workoutID: "workout", key: "completion")
+        try await source.save(EnrolledProgramRecord(id: "program", name: "Program", isActive: true),
+                              recordType: "EnrolledProgram")
+        let first = try await GuestDataMigrator(
+            source: source, destination: destination, sourceWorkoutSessionStore: sourceJournal,
+            destinationWorkoutSessionStore: WorkoutSessionStore(url: destinationURL),
+            destinationID: "account-a"
+        ).migrate()
+        let resumed = try await GuestDataMigrator(
+            source: LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!),
+            destination: destination, sourceWorkoutSessionStore: WorkoutSessionStore(url: sourceURL),
+            destinationWorkoutSessionStore: WorkoutSessionStore(url: destinationURL),
+            destinationID: "account-a"
+        ).migrate()
+        XCTAssertEqual(first, resumed)
+        XCTAssertEqual(destination.recordCount(for: "EnrolledProgramRecord"), 1)
+        let snapshot = try await WorkoutSessionStore(url: destinationURL).snapshot()
+        XCTAssertEqual(snapshot.completionClaims.count, 1)
+        do {
+            _ = try await GuestDataMigrator(source: source, destination: MockCloudKitClient(),
+                                            destinationID: "account-b").migrate()
+            XCTFail("A saved cleanup snapshot must never migrate into another owner")
+        } catch {}
+    }
+
+    func testJournalDeletionDoesNotRequireDecodingCorruptData() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("owner.sqlite")
+        try Data("corrupt".utf8).write(to: url)
+        try await WorkoutSessionStore(url: url).purge()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        do {
+            _ = try await WorkoutSessionStore(url: url).claimEffect(workoutID: "late", key: "completion")
+            XCTFail("Relaunch must not reopen a deleted journal")
+        } catch {}
+    }
+
+    func testCorruptExportCategoryIsFailedNotEmpty() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data("corrupt".utf8), forKey: "local_data_PeriodLogRecord")
+        let data = await DataExportService(dataClient: LocalDataClient(
+            userDefaults: UserDefaults(suiteName: suite)!
+        )).exportAll()
+        XCTAssertEqual(data.exportSections.first { $0.id == "period-log" }?.status, .failed)
+    }
+
+    func testCorruptGuestCategoryCannotBeMigratedAsEmpty() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data("not-json".utf8), forKey: "local_data_Workout")
+        let source = LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!)
+        do {
+            _ = try await GuestDataMigrator(
+                source: source, destination: MockCloudKitClient()
+            ).migrate()
+            XCTFail("Unreadable source must never be cleared as an empty category")
+        } catch {}
+        XCTAssertNotNil(defaults.data(forKey: "local_data_Workout"))
+    }
+
+    func testDeletingOneLocalClientFreezesPreviouslyOpenedClient() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stale = LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!)
+        let deleting = LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!)
+        await deleting.freezeWritesForLifecycle()
+        try await deleting.deleteAllData()
+        do {
+            try await stale.save(EnrolledProgramRecord(id: "late", name: "Late", isActive: true),
+                                 recordType: "EnrolledProgramRecord")
+            XCTFail("A stale local client must not resurrect deleted records")
+        } catch {}
+    }
+
+    func testPurgingJournalInvalidatesAnAlreadyOpenConnection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("owner.sqlite")
+        let stale = WorkoutSessionStore(url: url)
+        _ = try await stale.claimEffect(workoutID: "before", key: "test")
+        let deleting = WorkoutSessionStore(url: url)
+        try await deleting.purge()
+        do {
+            _ = try await stale.claimEffect(workoutID: "after", key: "test")
+            XCTFail("An old SQLite handle must not write after deletion")
+        } catch {}
+    }
+
+    func testFreezeIsVisibleToAnAlreadyConstructedQueueStore() async throws {
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stale = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let deleting = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        await deleting.freezeAndPurge()
+        await stale.append(PendingMutation(recordType: "Workout", operation: .save,
+                                          encodedData: Data("[]".utf8)))
+        let reopened = SyncQueueStore(userDefaults: UserDefaults(suiteName: suite)!)
+        let pending = await reopened.pendingCount
+        XCTAssertEqual(pending, 0)
+        let frozen = await stale.isFrozen
+        XCTAssertTrue(frozen)
+    }
+}
