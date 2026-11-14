@@ -12,17 +12,20 @@ public struct AccountDeletionCoordinator: Sendable {
     private let publicClient: any DataClientProtocol
     private let clearLocalState: @Sendable () async throws -> Void
     private let freezeLocalState: @Sendable () async throws -> Void
+    private let includePublicRecords: Bool
 
     public init(
         ownerID: String,
         accountClient: any DataClientProtocol,
         publicClient: any DataClientProtocol,
+        includePublicRecords: Bool = true,
         clearLocalState: @escaping @Sendable () async throws -> Void = {},
         freezeLocalState: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.ownerID = ownerID
         self.accountClient = accountClient
         self.publicClient = publicClient
+        self.includePublicRecords = includePublicRecords
         self.clearLocalState = clearLocalState
         self.freezeLocalState = freezeLocalState
     }
@@ -44,7 +47,7 @@ public struct AccountDeletionCoordinator: Sendable {
         try await freezeLocalState()
 
         try await accountClient.deleteAllData()
-        try await deletePublicRecordsOwnedByAccount()
+        if includePublicRecords { try await deletePublicRecordsOwnedByAccount() }
         try await clearLocalState()
 
         await MainActor.run {
