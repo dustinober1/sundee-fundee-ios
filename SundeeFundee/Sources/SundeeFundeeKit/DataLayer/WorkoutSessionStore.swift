@@ -78,7 +78,15 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public static func production(ownerID: String) -> WorkoutSessionStore {
-        WorkoutSessionStore(url: productionURL(ownerID: ownerID))
+        production(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Account-scoped production store. When `storageRoot` is non-nil the SQLite
+    /// file is placed under that root instead of the default application support
+    /// location, so tests can isolate the exact production assembly without
+    /// touching the real account directory. Nil preserves default behavior.
+    public static func production(ownerID: String, storageRoot: URL?) -> WorkoutSessionStore {
+        WorkoutSessionStore(url: workoutURL(ownerID: ownerID, storageRoot: storageRoot))
     }
 
     public static func reopenForNewSession(ownerID: String) throws {
@@ -86,14 +94,31 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     static func recoverInterruptedMigrationPreparation(ownerID: String) throws {
-        try FileLifecycleFence(dataURL: productionURL(ownerID: ownerID))
+        try recoverInterruptedMigrationPreparation(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Recover a frozen pre-migration fence for `ownerID` under `storageRoot`
+    /// (nil uses the default production path). Callable only when no cleanup
+    /// receipt and no deletion intent exist; a frozen namespace stays frozen
+    /// otherwise.
+    static func recoverInterruptedMigrationPreparation(ownerID: String, storageRoot: URL?) throws {
+        try FileLifecycleFence(dataURL: workoutURL(ownerID: ownerID, storageRoot: storageRoot))
             .recoverInterruptedMigrationPreparation()
     }
 
     private static func productionURL(ownerID: String) -> URL {
+        workoutURL(ownerID: ownerID, storageRoot: nil)
+    }
+
+    private static func workoutURL(ownerID: String, storageRoot: URL?) -> URL {
         let owner = SHA256.hash(data: Data(ownerID.utf8)).map { String(format: "%02x", $0) }.joined()
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SundeeFundee/WorkoutSessions", isDirectory: true)
+        let root: URL
+        if let storageRoot {
+            root = storageRoot.appendingPathComponent("WorkoutSessions", isDirectory: true)
+        } else {
+            root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("SundeeFundee/WorkoutSessions", isDirectory: true)
+        }
         return root.appendingPathComponent("\(owner).sqlite")
     }
 
