@@ -57,12 +57,13 @@ See [Phase 0 gate runbook and inherited-commit review](../../phase-0-release-gat
 
 - Added exact Xcode 26.3/build 17C529 and checksum-pinned XcodeGen 2.46.0 configuration; CI uses `macos-15` and iOS 26.2/iPhone 17 Pro.
 - Repaired the stale reminder-test path and four omitted test/support source references. Isolated generation matches the repaired project and committed shared schemes. The strict working-tree check still correctly rejects the owner's pre-existing Watch scheme modification.
-- Nine gate regression tests pass, covering added/moved sources, scheme drift, wrong generator, missing/zero/truncated/below-floor test logs, and missing pinned Xcode.
+- Ten gate regression tests pass, covering added/moved sources, scheme drift, wrong generator, missing/zero/truncated/below-floor/all-skipped XCTest logs, and missing pinned Xcode.
 - Package suite with coverage passed: **1,093 XCTest + 255 Swift Testing tests**. The aggregate-count gate accepted the real log; coverage JSON is valid.
 - Local-only CloudKit schema check passed. Workflow YAML parsed successfully.
 - Generic simulator Release app build and Debug test-bundle build passed on local Xcode 27.2 after a platform-only fix for two watchOS-unavailable segmented picker modifiers in inherited `fb4bd3f8`.
 - An attempted Release `build-for-testing` correctly failed because Release package modules are not built with `-enable-testing`; verification now separates Release app build from Debug test-bundle build, matching the CI workflow.
-- User authorized a local iOS simulator runtime download to unblock actual test execution. Download/install and executed test evidence are pending; no GitHub workflow was dispatched, no branch pushed, and no production service changed.
+- User-authorized simulator runtime installation completed. Against source candidate `9a1a0f77`, the local iPhone 17 Pro/iOS 27.2 run on Xcode 27.2 passed: **1,108 XCTest reported / 7 skipped / 0 failures (1,101 non-skipped)** and **256 reported Swift Testing tests**. Valid xcresult/coverage retained locally; app-target line coverage is 81.17%. Existing disabled intent/snapshot suites remain an SF-022 coverage gap.
+- Clean committed build inputs from `9a1a0f77` passed gate regressions, schema checks, and project parity. Local build/test evidence is green; the distinct Xcode 26.3 pinned GitHub run and release-scope sign-off remain pending. No workflow was dispatched, no branch pushed, and no production service changed.
 - Reviewed all six inherited commits and documented release-acceptance risks; no inherited history or unrelated working-tree changes were rewritten.
 
 ### 0.2 Draft and review architecture decisions
@@ -123,8 +124,8 @@ This is a dependency order, not a release-date commitment.
 
 - [ ] PRD findings have current source references and a verified / partially verified / not verified status.
 - [x] ADR-01, ADR-02 and ADR-03's contract reviewed and accepted; storage-engine choice remains open.
-- [ ] Package and iOS simulator test results are recorded with nonzero executed counts.
-- [ ] XcodeGen version and generated-project drift strategy are agreed; project generation is verified from a clean checkout.
+- [x] Local package and iOS simulator test results recorded with nonzero executed counts; pinned GitHub evidence remains pending.
+- [x] XcodeGen pinned and project drift checked against clean committed build inputs.
 - [ ] First regression tests exist for SF-001, SF-002 and SF-003 before their production fixes begin.
 - [ ] The six pre-existing local commits and the two carried-over uncommitted entries have an explicit disposition before push/PR.
 - [x] No production schema change, App Store upload or submission occurs without separate authorization.
