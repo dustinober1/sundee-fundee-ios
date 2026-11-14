@@ -1,5 +1,8 @@
 import Foundation
 import os.log
+#if canImport(WidgetKit) && (os(iOS) || os(watchOS))
+import WidgetKit
+#endif
 
 private let snapshotLogger = Logger(subsystem: "com.sundeefundee.app", category: "SharedSnapshot")
 
@@ -64,6 +67,21 @@ public struct NextWorkoutSnapshot: Codable, Sendable, Equatable {
 }
 
 public enum SharedSnapshotStore {
+    private static let sessionLock = NSRecursiveLock()
+    private static let sessionTokenKey = "snapshotSessionGeneration.v1"
+
+    public static var sessionToken: String {
+        sessionLock.withLock { defaults?.string(forKey: sessionTokenKey) ?? "initial" }
+    }
+
+    /// Delayed producers must present the token captured with their source
+    /// session. Clearing snapshots and rejecting an old producer are atomic.
+    public static func withSession(_ token: String, _ write: () -> Void) {
+        sessionLock.withLock {
+            guard token == sessionToken else { return }
+            write()
+        }
+    }
     public static let suiteName = "group.com.sundeefundee.shared"
 
     private static let cycleKey = "cycleSnapshot.v1"
@@ -147,7 +165,23 @@ public enum SharedSnapshotStore {
 
     // MARK: - Test helpers
 
+    /// Removes account-derived values from the shared widget/intent cache.
+    /// Preferences intentionally remain device-wide; data snapshots do not.
+    public static func clearAccountSnapshots() {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        defaults?.set(UUID().uuidString, forKey: sessionTokenKey)
+        defaults?.removeObject(forKey: cycleKey)
+        defaults?.removeObject(forKey: readinessKey)
+        defaults?.removeObject(forKey: nextWorkoutKey)
+        defaults?.removeObject(forKey: activeWorkoutStateKey)
+        #if canImport(WidgetKit) && (os(iOS) || os(watchOS))
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+    }
+
     public static func clear() {
+        clearAccountSnapshots()
         defaults?.removeObject(forKey: cycleKey)
         defaults?.removeObject(forKey: sharkWeekBannerSuppressedKey)
         defaults?.removeObject(forKey: readinessKey)
