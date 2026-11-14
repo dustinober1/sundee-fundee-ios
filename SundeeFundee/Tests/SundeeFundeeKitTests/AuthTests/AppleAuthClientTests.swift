@@ -398,6 +398,24 @@ final class AppleCredentialStateTests: XCTestCase {
 // MARK: - AppleAuthClient Basic Tests
 
 final class AppleAuthClientBasicTests: XCTestCase {
+    func testUnsupportedNativeCredentialStateThrowsLookupFailure() async throws {
+        let native = try XCTUnwrap(ASAuthorizationAppleIDProvider.CredentialState(rawValue: 999))
+        XCTAssertThrowsError(try AppleAuthClient.mapCredentialState(native)) { error in
+            guard case AuthError.credentialStateCheckFailed = error else {
+                return XCTFail("Unsupported state must be a lookup failure, not revocation proof")
+            }
+        }
+        let client = AppleAuthClient { _, completion in completion(native, nil) }
+        do {
+            _ = try await client.getCredentialState(forUserID: "native-adapter-subject")
+            XCTFail("Unsupported native state must not return .notFound")
+        } catch {
+            guard case AuthError.credentialStateCheckFailed = error else {
+                return XCTFail("Expected credential lookup failure, received \(error)")
+            }
+        }
+    }
+
     func testNativeCredentialMappingPreservesKnownStates() async throws {
         let states: [(ASAuthorizationAppleIDProvider.CredentialState, AppleCredentialState)] = [
             (.authorized, .authorized), (.revoked, .revoked),
