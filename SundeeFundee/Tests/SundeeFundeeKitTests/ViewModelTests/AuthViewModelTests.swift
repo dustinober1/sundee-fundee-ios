@@ -6,6 +6,38 @@ import Testing
 @Suite("Auth view model guest conversion", .serialized)
 @MainActor
 struct AuthViewModelTests {
+    @Test("Apple profile updates preserve legacy record names and first-sign-in names")
+    func legacyAccountProfileIsUpdatedInPlace() async throws {
+        let store = TestAuthSessionStore()
+        let source = MockCloudKitClient()
+        let destination = LifecycleDestinationClient(markerProbe: { true })
+        let original = UserData(userID: "account-a", email: "casey@example.com",
+                                givenName: "Casey", familyName: "Athlete",
+                                createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                                id: "historical-random-record")
+        try await destination.save(original, recordType: "UserData")
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: source)
+        let auth = TestAppleAuthClient(result: AppleAuthResult(
+            userID: "account-a", email: nil, fullName: nil, identityToken: nil,
+            authorizationCode: Data("code".utf8), authorizedScopes: []))
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: source, destination: destination)
+        await viewModel.signInWithApple()
+        let profiles: [UserData] = try await destination.fetchAll(recordType: "UserData")
+        #expect(profiles.count == 1)
+        #expect(profiles.first?.id == original.id)
+        #expect(profiles.first?.givenName == "Casey")
+        #expect(profiles.first?.email == original.email)
+        #expect(profiles.first?.createdAt == original.createdAt)
+        #expect(viewModel.userName == "Casey")
+        var legacy = try #require(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(original)) as? [String: Any])
+        legacy.removeValue(forKey: "id")
+        let decoded = try JSONDecoder().decode(UserData.self,
+            from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(decoded.id == "account-a")
+    }
+
     @Test("explicit migration retry reports its failed category and keeps stable IDs")
     func explicitMigrationRetry() async throws {
         let store = TestAuthSessionStore()
@@ -29,6 +61,8 @@ struct AuthViewModelTests {
         #expect(viewModel.guestMigrationStage == nil)
         #expect(!viewModel.canRetryGuestMigration)
         #expect(destination.recordCount(for: "Workout") == 1)
+        #expect(destination.recordCount(for: "UserData") == 1,
+                "Migration retry must not append a new account profile")
         #expect(await auth.signInCount == 1, "Retry uses the persisted authorized destination")
     }
 
