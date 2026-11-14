@@ -202,11 +202,20 @@ public final class DataClientFactory: @unchecked Sendable {
     /// records (invites, participants, reactions) — data signed-out users
     /// must be able to read. `SocialChallengeService` takes this as an
     /// injected `DataClientProtocol` so DomainLayer never imports CloudKit.
-    public static func publicChallengeClient() -> CloudKitClient {
-        CloudKitClient(
+    public static func publicChallengeClient(forLifecycleCleanup: Bool = false) -> any DataClientProtocol {
+        let client = CloudKitClient(
             containerIdentifier: cloudContainerIdentifier,
             databaseScope: .public
         )
+        // Cleanup intentionally bypasses ordinary writes AFTER the owner's
+        // shared private/public drain has settled.
+        if forLifecycleCleanup { return client }
+        let factory = shared
+        let (owner, lease) = factory.lock.withLock { (factory._ownerID, factory.lease) }
+        let store = SyncQueueStore(userDefaults: UserDefaults(suiteName: syncQueueSuiteName(for: owner)) ?? .standard)
+        return AccountScopedPublicClient(wrapped: client, store: store, sessionIsCurrent: {
+            lease.isValid && owner != "signed-out" && owner != "guest_local"
+        })
     }
 
     /// Separated from `wrapForSync` as its own function so tests can verify
