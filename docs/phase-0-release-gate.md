@@ -23,8 +23,8 @@ The runner/Xcode combination was checked against the [macOS 15 runner inventory]
 1. Verify the exact Xcode version/build and install checksum-pinned XcodeGen.
 2. Run the gate's own Python regression tests and the existing local-only CloudKit schema check.
 3. Generate a project in an isolated source mirror and compare `project.pbxproj` and all shared schemes byte-for-byte.
-4. Run package tests with coverage and require aggregate execution floors: **1,000 XCTest + 240 Swift Testing**.
-5. Build the Release configuration for the pinned simulator, then run hosted iOS unit tests with coverage and require **1,000 XCTest** tests.
+4. Run package tests with coverage and require aggregate execution floors: **1,000 non-skipped XCTest + 240 reported Swift Testing**.
+5. Build the Release configuration for the pinned simulator, then run hosted iOS unit tests with coverage and require **1,000 non-skipped XCTest + 240 reported Swift Testing** tests.
 6. Upload package logs/coverage, iOS build/test logs/xcresult and simulator inventory, and the parity diff on both success and failure.
 7. Fail the aggregate **Phase 0 release gate** check if any prerequisite failed, was skipped, or was cancelled.
 
@@ -51,7 +51,7 @@ python3 scripts/ci/verify_test_counts.py /path/to/package-tests.log \
   --min-xctest 1000 --min-swift-testing 240
 ```
 
-The drift checker copies source layout before generating, so it does not produce workstation-specific absolute paths or rewrite the original project/schemes. A moved or added test changes the generated project and causes an actionable failure. A missing/truncated log, a zero-test success, or a large individual-suite count without an aggregate footer cannot satisfy the count gate.
+The drift checker copies source layout before generating, so it does not produce workstation-specific absolute paths or rewrite the original project/schemes. A moved or added test changes the generated project and causes an actionable failure. A missing/truncated log, a zero-test success, an all-skipped XCTest run, or a large individual-suite count without an aggregate footer cannot satisfy the count gate. XCTest skips are subtracted from its aggregate; Swift Testing's footer count is reported as-is, so its skip details must also be reviewed.
 
 For a full manual regeneration, run XcodeGen 2.46.0 inside `SundeeFundeeApp`. First review uncommitted scheme changes; full regeneration can overwrite them. Never discard those changes automatically.
 
@@ -85,22 +85,35 @@ Recommendation: preserve the existing branch as the engineering integration base
 
 ## Remaining owner/environment actions
 
-### Local verification so far (2026-11-13)
+### Local verification completed (2026-11-13)
 
-- Nine Python gate regressions passed.
-- Coverage-enabled package suite passed: **1,093 XCTest + 255 Swift Testing**; the aggregate-count gate accepted its log. Local coverage JSON parsed successfully (42.72% reported line coverage; this macOS-only baseline is not an iOS coverage target).
+- Ten Python gate regressions passed, including exclusion of skipped XCTest cases from execution floors.
+- Coverage-enabled package suite passed again against source candidate `9a1a0f77`: **1,093 XCTest + 255 reported Swift Testing**; the aggregate-count gate accepted its log. Local coverage JSON parsed successfully (42.72% reported line coverage; this macOS-only baseline is not an iOS coverage target).
 - Checked-in CloudKit schema validation passed without remote access.
 - Release app build and Debug test-bundle build passed for generic iOS Simulator on local Xcode 27.2, including embedded Watch/widgets.
 - Release `build-for-testing` was also attempted and failed because `@testable` imports cannot load Release modules built without `-enable-testing`. No production setting was weakened to work around it; Release app build and Debug test build are separate checks.
-- Isolated source generation matches the repaired project and committed schemes. The strict working-tree check continues to reject the pre-existing Watch scheme edit, as intended.
-- The user authorized Xcode's local iOS simulator runtime download; executed simulator tests remain pending installation.
+- Clean committed build inputs from the `9a1a0f77` Git archive passed project parity, gate regressions, and schema validation. Developer metadata containing absolute symlinks was excluded from the extracted build inputs. The strict working-tree check continues to reject the pre-existing Watch scheme edit, as intended.
+- User-authorized runtime installation completed. Xcode installed the general iOS 27.2 runtime (24B8117) and an additional device-specific runtime (24B91016s). Created dedicated simulator `Sundee Phase 0 - iPhone 17 Pro`, UDID `9F5BAB4C-482C-41BA-811B-9D14B3185822`, using the general runtime.
+- Hosted iOS suite passed on local Xcode **27.2 / 27B52**, iOS **27.2 / 24B8117**: XCTest reported **1,108 tests, 7 skipped, 0 failures** (**1,101 non-skipped**); Swift Testing reported **256 tests** and success. Both count floors pass. This is supplemental local evidence, not a run on the Xcode 26.3 CI pin.
+- The seven XCTest skips exercise HealthKit-unavailable branches on a host where HealthKit is available. The pre-existing App Intents and SharedSnapshotStore suites also remain disabled in Swift Testing even on the iOS host (their skip reasons still reference macOS); this is an explicit SF-022 coverage gap, not proof of tested widget/intent behavior. The existing StoreKit exclusion remains in force.
+- The xcresult contains valid coverage; `xccov` reports **81.17% app-target line coverage**. Aggregate coverage (82.41%) includes tests and must not be presented as app-only coverage. Widgets and Watch targets were built but not exercised by these unit tests.
+
+Local evidence is under `/private/var/folders/cl/4_skkqc94qscf3259qh4bpfc0000gn/T/opencode/`:
+
+- `sf-phase0-candidate-package-tests.log`
+- `sf-phase0-release-build.log`
+- `sf-phase0-debug-test-build.log`
+- `sf-phase0-ios-tests.log`
+- `sf-phase0-ios-tests.xcresult`
+- `sf-phase0-ios-coverage.json`
+
+These local temporary artifacts are not durable release records. The workflow retains corresponding artifacts when the candidate is eventually run in GitHub Actions.
 
 ### Actions still needed
 
 - Run the pinned workflow on the eventual published candidate commit. Local Xcode 27.2 is not the CI pin; passing local package tests cannot substitute for that result.
-- Supply a compatible simulator runtime locally or use pinned CI for executed iOS evidence. The local query refreshed the stale CoreSimulator service, but runtime/device inventory remained empty.
 - Resolve the pre-existing uncommitted Watch scheme edit before using the working tree as a release candidate. The strict local drift check correctly flags it; the committed scheme matches generated output. It was not overwritten or staged.
 - Leave the pre-existing `.zcode/` audit plan untracked unless the owner explicitly chooses otherwise.
 - Approve the inherited-feature release scope and configure the required check in repository rulesets.
 
-Until the iOS build/test gates and candidate-level CI evidence pass, **SF-005 and Phase 0 release readiness remain open**.
+The local build/test baseline now passes. **SF-005's pinned candidate-level CI acceptance and Phase 0 release sign-off remain open** until GitHub results and the outstanding owner decisions are recorded. No branch was pushed and no remote ruleset was changed.
