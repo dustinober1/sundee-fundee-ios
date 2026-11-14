@@ -3,6 +3,98 @@ import XCTest
 @testable import SundeeFundeeKit
 
 final class LifecycleSafetyTests: XCTestCase {
+    func testCoachProfileLocalNumericCompatibilityDoesNotDiscardFractionalAverage() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let data = try encoder.encode(CoachProfile(avgWorkoutsPerWeek: 2.75))
+        let decoded = try decoder.decode(CoachProfile.self, from: data)
+        XCTAssertEqual(decoded.avgWorkoutsPerWeek, 2.75)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        fields["avgWorkoutsPerWeek"] = Int64(3)
+        let integerData = try JSONSerialization.data(withJSONObject: fields)
+        XCTAssertEqual(try decoder.decode(CoachProfile.self, from: integerData).avgWorkoutsPerWeek, 3)
+        // This is Codable/JSON compatibility only; no server field-type claim.
+    }
+
+    func testInterruptedPreparationRecoveryPreservesJournalButNotStaleHandles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("guest.sqlite")
+        let stale = WorkoutSessionStore(url: url)
+        _ = try await stale.claimEffect(workoutID: "before", key: "test")
+        try await WorkoutSessionStore(url: url).freezeWrites()
+        // Models the authorized migration/no-receipt recovery path after launch.
+        try FileLifecycleFence(dataURL: url).recoverInterruptedMigrationPreparation()
+        let fresh = WorkoutSessionStore(url: url)
+        let snapshot = try await fresh.snapshot()
+        XCTAssertEqual(snapshot.completionClaims.count, 1)
+        let claimed = try await fresh.claimEffect(workoutID: "after", key: "test")
+        XCTAssertTrue(claimed)
+        do {
+            _ = try await stale.claimEffect(workoutID: "stale", key: "test")
+            XCTFail("Interrupted recovery must not revive pre-interruption handles")
+        } catch {}
+    }
+
+    func testMigrationRecoveryCannotUndoALaterDeletionFence() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("guest.sqlite")
+        let migrating = WorkoutSessionStore(url: url)
+        try await migrating.freezeWrites()
+        try await WorkoutSessionStore(url: url).purge()
+        do {
+            try await migrating.resumeWritesAfterMigrationFailure()
+            XCTFail("Migration recovery must not undo deletion")
+        } catch {}
+        do {
+            _ = try await WorkoutSessionStore(url: url).claimEffect(workoutID: "late", key: "test")
+            XCTFail("Fresh writers must remain frozen after deletion")
+        } catch {}
+        let presence = PresenceLocalStore(ownerID: "guest", baseDirectoryURL: root)
+        try await presence.freezeWrites()
+        try await PresenceLocalStore(ownerID: "guest", baseDirectoryURL: root).purge()
+        do {
+            try await presence.resumeWritesAfterMigrationFailure()
+            XCTFail("Presence recovery must not undo deletion")
+        } catch {}
+    }
+
+    func testFailedMigrationRestoresExistingGuestSidecarWriters() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "LifecycleSafety.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let source = LocalDataClient(userDefaults: UserDefaults(suiteName: suite)!)
+        let url = root.appendingPathComponent("guest.sqlite")
+        let existingJournal = WorkoutSessionStore(url: url)
+        _ = try await existingJournal.claimEffect(workoutID: "before", key: "test")
+        let existingPresence = PresenceLocalStore(ownerID: "guest", baseDirectoryURL: root)
+        let presence = DailyPresenceRecord(dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
+                                          firstOpenDate: Date())
+        _ = try await existingPresence.save(presence, ownerID: "guest")
+        try await source.save(EnrolledProgramRecord(id: "program", name: "Program", isActive: true),
+                              recordType: "EnrolledProgramRecord")
+        let destination = MockCloudKitClient()
+        destination.setFetchFailure(true, for: "EnrolledProgramRecord")
+        do {
+            _ = try await GuestDataMigrator(
+                source: source, destination: destination,
+                sourcePresenceStore: PresenceLocalStore(ownerID: "guest", baseDirectoryURL: root),
+                sourcePresenceOwnerID: "guest",
+                sourceWorkoutSessionStore: WorkoutSessionStore(url: url),
+                destinationWorkoutSessionStore: WorkoutSessionStore()
+            ).migrate()
+            XCTFail("Injected destination failure must fail migration")
+        } catch {}
+        // Already-open workout services must work, not just newly constructed handles.
+        let claimed = try await existingJournal.claimEffect(workoutID: "after", key: "test")
+        XCTAssertTrue(claimed)
+        _ = try await existingPresence.save(presence, ownerID: "guest")
+        let snapshot = try await existingJournal.snapshot()
+        XCTAssertEqual(snapshot.completionClaims.count, 2)
+    }
+
     func testGuestDeletionDoesNotRequirePublicCloudKitAccess() async throws {
         let suite = "LifecycleSafety.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
