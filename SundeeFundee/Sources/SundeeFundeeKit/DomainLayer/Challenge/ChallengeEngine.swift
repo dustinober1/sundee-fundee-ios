@@ -207,6 +207,6 @@ public enum ChallengeEngine {
                     return sum + Double(reps) * set.volumeWeight
                 }
         }
-        return workout.totalVolume
+        return workout.totalVolume(in: .lbs) ?? 0
     }
 }
