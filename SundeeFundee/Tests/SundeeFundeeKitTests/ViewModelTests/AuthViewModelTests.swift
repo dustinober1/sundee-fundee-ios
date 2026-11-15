@@ -588,6 +588,108 @@ struct AuthViewModelTests {
         #expect(store.read(key: KeychainHelper.userNameKey) == nil)
     }
 
+    @Test("relaunch after an interrupted sign-out reopens retained local sidecars")
+    func relaunchAfterInterruptedSignOutReopensSidecars() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let owner = "reactivate-owner-\(UUID().uuidString)"
+        let suite = "LifecycleSnapshots.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let previousDefaults = SharedSnapshotStore.defaults
+        SharedSnapshotStore.defaults = defaults
+        defer {
+            SharedSnapshotStore.defaults = previousDefaults
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        // Seed through the exact production sidecar assembly under the
+        // isolated root, as a live session would hold it.
+        let journal = WorkoutSessionStore.production(ownerID: owner, storageRoot: root)
+        let presence = PresenceLocalStore(ownerID: owner, baseDirectoryURL: root)
+        _ = try await journal.claimEffect(workoutID: "before", key: "completion")
+        let record = DailyPresenceRecord(
+            dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
+            firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400)
+        )
+        _ = try await presence.save(record, ownerID: owner)
+
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: owner)
+        store.save(key: KeychainHelper.userEmailKey, value: "a@example.com")
+        store.save(key: KeychainHelper.userNameKey, value: "Account A")
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: owner))
+        let manager = TestAuthDataSessionManager(ownerID: owner, client: MockCloudKitClient())
+        func composition() -> AuthViewModel {
+            AuthViewModel(
+                authClient: auth,
+                sessionStore: store,
+                sessionManager: manager,
+                destinationClientFactory: { MockCloudKitClient() },
+                publicClientFactory: { MockCloudKitClient() },
+                localClientFactory: { MockCloudKitClient() },
+                guestMigration: { _, _, _, _, _ in throw DataError.lifecycleFrozen },
+                presenceCleanup: { _ in
+                    Issue.record("Sign-out must freeze, not purge, retained sidecars")
+                },
+                localFreeze: { requested in
+                    #expect(requested == owner)
+                    try await AuthViewModel.defaultLocalFreeze(
+                        ownerID: requested, storageRoot: root
+                    )
+                },
+                localReopen: { requested in
+                    #expect(requested == owner)
+                    try await AuthViewModel.defaultLocalReopen(
+                        ownerID: requested, storageRoot: root
+                    )
+                },
+                restoreSessionOnInit: false
+            )
+        }
+
+        // The first Keychain deletion fails: the freeze is durable and the
+        // session stays authenticated, as after an interrupted sign-out.
+        let signingOut = composition()
+        signingOut.isAuthenticated = true
+        signingOut.userID = owner
+        store.failedDeleteKey = KeychainHelper.userIDKey
+        signingOut.signOut()
+        #expect(signingOut.isLoading)
+        while signingOut.isLoading { await Task.yield() }
+        #expect(signingOut.isAuthenticated)
+        #expect(store.read(key: KeychainHelper.userIDKey) == owner)
+        do {
+            _ = try await WorkoutSessionStore.production(ownerID: owner, storageRoot: root)
+                .claimEffect(workoutID: "frozen", key: "completion")
+            Issue.record("The interrupted sign-out must leave a durable freeze")
+        } catch DataError.lifecycleFrozen {
+            // Expected: credentials survived, so relaunch restores the account.
+        }
+
+        // Relaunch: the stored session must reopen its own sidecars.
+        store.failedDeleteKey = nil
+        let relaunched = composition()
+        await relaunched.restoreSession()
+        #expect(relaunched.isAuthenticated)
+        #expect(relaunched.userID == owner)
+
+        let reopenedJournal = WorkoutSessionStore.production(ownerID: owner, storageRoot: root)
+        _ = try await reopenedJournal.claimEffect(workoutID: "after", key: "completion")
+        _ = try await PresenceLocalStore(ownerID: owner, baseDirectoryURL: root)
+            .save(record, ownerID: owner)
+        let snapshot = try await reopenedJournal.snapshot()
+        #expect(snapshot.completionClaims.count == 2)
+
+        // The pre-relaunch handle keeps its old generation and stays fenced.
+        do {
+            _ = try await journal.claimEffect(workoutID: "stale", key: "completion")
+            Issue.record("A handle from the interrupted session must not revive")
+        } catch DataError.lifecycleFrozen {
+            // A reopen must not revive any previously opened handle.
+        }
+    }
+
     @Test("restore owns the auth operation until delayed credential checks finish")
     func restoreExcludesSignOutAndDeletion() async throws {
         let gate = AuthSuspensionGate()
@@ -748,6 +850,109 @@ struct AuthViewModelTests {
         #expect(restoredViewModel.userID == "account-a")
         #expect(restoredViewModel.isAuthenticated)
         #expect(!restoredViewModel.isGuest)
+    }
+
+    @Test("guest conversion reopens a destination frozen by an earlier sign-out")
+    func guestConversionReopensFrozenDestination() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let suite = "conversion-frozen-destination-\(UUID().uuidString)"
+        let guestOwner = AuthViewModel.guestUserID
+        let destinationOwner = "account-a"
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let snapshotSuite = "LifecycleSnapshots.\(UUID().uuidString)"
+        let snapshotDefaults = try #require(UserDefaults(suiteName: snapshotSuite))
+        let previousSnapshotDefaults = SharedSnapshotStore.defaults
+        SharedSnapshotStore.defaults = snapshotDefaults
+        defer {
+            SharedSnapshotStore.defaults = previousSnapshotDefaults
+            snapshotDefaults.removePersistentDomain(forName: snapshotSuite)
+        }
+
+        // Seed the guest through the exact production sidecar assembly.
+        let source = Self.freshLocalClient(suite: suite)
+        try await source.save(makeWorkout(), recordType: "Workout")
+        let sourceJournal = WorkoutSessionStore.production(
+            ownerID: guestOwner, storageRoot: root
+        )
+        _ = try await sourceJournal.claimEffect(workoutID: "guest-workout", key: "completion")
+        let record = DailyPresenceRecord(
+            dayKey: "2026-11-14", timeZoneIdentifier: "UTC",
+            firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400)
+        )
+        _ = try await PresenceLocalStore(ownerID: guestOwner, baseDirectoryURL: root)
+            .save(record, ownerID: guestOwner)
+
+        // The destination account signed out earlier on this device; its
+        // sidecars are still frozen.
+        try await AuthViewModel.defaultLocalFreeze(
+            ownerID: destinationOwner, storageRoot: root
+        )
+        do {
+            _ = try await WorkoutSessionStore.production(
+                ownerID: destinationOwner, storageRoot: root
+            ).claimEffect(workoutID: "pre", key: "completion")
+            Issue.record("The destination must still be frozen before conversion")
+        } catch DataError.lifecycleFrozen {}
+
+        let store = TestAuthSessionStore()
+        let destination = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: guestOwner, client: source)
+        let auth = TestAppleAuthClient(result: makeAuthResult(userID: destinationOwner))
+        let viewModel = AuthViewModel(
+            authClient: auth,
+            sessionStore: store,
+            sessionManager: manager,
+            destinationClientFactory: { destination },
+            publicClientFactory: { MockCloudKitClient() },
+            localClientFactory: { source },
+            guestMigration: { source, destination, sourceOwnerID, destinationOwnerID, progress in
+                try await AuthViewModel.defaultGuestMigration(
+                    source: source,
+                    destination: destination,
+                    sourceOwnerID: sourceOwnerID,
+                    destinationOwnerID: destinationOwnerID,
+                    progress: progress,
+                    storageRoot: root
+                )
+            },
+            presenceCleanup: { _ in },
+            localFreeze: { owner in
+                try await AuthViewModel.defaultLocalFreeze(ownerID: owner, storageRoot: root)
+            },
+            localReopen: { owner in
+                try await AuthViewModel.defaultLocalReopen(ownerID: owner, storageRoot: root)
+            },
+            restoreSessionOnInit: false
+        )
+        viewModel.isGuest = true
+        viewModel.isAuthenticated = true
+        viewModel.userID = guestOwner
+
+        await viewModel.signInWithApple()
+
+        #expect(store.read(key: AuthViewModel.pendingGuestMigrationKey) == nil)
+        #expect(viewModel.userID == destinationOwner)
+        #expect(viewModel.isAuthenticated)
+        #expect(!viewModel.isGuest)
+        #expect(destination.recordCount(for: "Workout") == 1)
+        #expect(destination.recordCount(for: "UserData") == 1)
+
+        // The destination sidecars are writable again after conversion.
+        _ = try await WorkoutSessionStore.production(
+            ownerID: destinationOwner, storageRoot: root
+        ).claimEffect(workoutID: "after", key: "completion")
+        _ = try await PresenceLocalStore(ownerID: destinationOwner, baseDirectoryURL: root)
+            .save(record, ownerID: destinationOwner)
+
+        // The migrated guest sidecars stay frozen.
+        do {
+            _ = try await sourceJournal.claimEffect(workoutID: "late", key: "completion")
+            Issue.record("Migrated guest sidecars must stay frozen")
+        } catch DataError.lifecycleFrozen {}
     }
 
     @Test("legacy pending marker without a phase still resumes migration")
