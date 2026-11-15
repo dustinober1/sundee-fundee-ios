@@ -90,7 +90,16 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     }
 
     public static func reopenForNewSession(ownerID: String) throws {
-        try FileLifecycleFence(dataURL: productionURL(ownerID: ownerID)).reopen()
+        try reopenForNewSession(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Reopens an account's durable fence after a verified, non-deleting
+    /// session activation. `storageRoot` mirrors the freeze/recovery seams so
+    /// tests exercise the exact production assembly in isolation; nil keeps the
+    /// default application-support path.
+    public static func reopenForNewSession(ownerID: String, storageRoot: URL?) throws {
+        try FileLifecycleFence(dataURL: workoutURL(ownerID: ownerID, storageRoot: storageRoot))
+            .reopen()
     }
 
     static func recoverInterruptedMigrationPreparation(ownerID: String) throws {
@@ -104,10 +113,6 @@ public actor WorkoutSessionStore: WorkoutSessionStoring {
     static func recoverInterruptedMigrationPreparation(ownerID: String, storageRoot: URL?) throws {
         try FileLifecycleFence(dataURL: workoutURL(ownerID: ownerID, storageRoot: storageRoot))
             .recoverInterruptedMigrationPreparation()
-    }
-
-    private static func productionURL(ownerID: String) -> URL {
-        workoutURL(ownerID: ownerID, storageRoot: nil)
     }
 
     private static func workoutURL(ownerID: String, storageRoot: URL?) -> URL {
