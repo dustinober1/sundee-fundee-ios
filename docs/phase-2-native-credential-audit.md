@@ -3,6 +3,12 @@
 2026-11-14; branch `feature/prd-wave-0`; baseline `ec20faf3`.
 Scope: SF-004 trust-and-records, not training intelligence or release approval.
 
+Subsequent slice: [Reactivation and retained services](phase-2-reactivation-audit.md)
+repairs restore-after-interrupted-sign-out, guest conversion into a frozen
+destination, and forced-sign-out freeze, and removes a test path that wrote
+production fences into the real home directory. This report's verification
+snapshot remains historical.
+
 ## Failure-first repair
 
 `AppleAuthClient.getCredentialState` treated an unsupported future native state
@@ -101,6 +107,8 @@ build-for-upload, upload, submission or release was performed.
   migration recovery cannot reopen deletion.
 - Audit retained local services/delayed producers through sign-out, reactivation
   and interrupted Keychain cleanup. Factory leases are not file-service leases.
+  Partially repaired in the [reactivation slice](phase-2-reactivation-audit.md);
+  cross-process and device-interruption boundaries remain open.
 - Continue app/extension/Watch concurrency review; in-process locks and markers
   do not prove atomic cross-process App Group behavior or cross-device tombstones.
 - Run the separately authorized real-account/device acceptance procedure in
