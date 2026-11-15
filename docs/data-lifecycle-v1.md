@@ -129,7 +129,7 @@ revocation decision and a separately authorized device procedure are in
 [revocation decision](apple-revocation-decision.md) and
 [device acceptance](trust-records-device-acceptance.md).
 
-## Earlier local verification snapshot — 2026-11-14
+## Earlier local verification snapshot — 2026-11-14 (hosted follow-ups through 2026-11-15)
 
 - `swift test --enable-code-coverage`: passed, 1,116 XCTest cases executed
   (1 skipped, 0 failures) and 271 Swift Testing tests.
@@ -140,10 +140,17 @@ revocation decision and a separately authorized device procedure are in
   check remains non-green because the unrelated Watch scheme is modified; that
   file is preserved and excluded from this work.
 - SwiftLint: 535 repository violations, 0 serious violations.
-- The first hosted simulator log is inconclusive: it stopped in the known
-  hanging StoreKit support-tip integration test. A CI-equivalent hosted run
-  excluding that documented test is pending under local Xcode 27.2 and the iOS
-  27.2 simulator; the incomplete log is not counted as a pass.
+- Earlier hosted attempts were inconclusive: the unrestricted run was killed
+  with exit 137 while blocked in the known StoreKit integration test; a skipped,
+  CI-equivalent run was killed during package reload; and a lower-concurrency
+  run against the stale simulator failed to boot after CoreSimulator lost its
+  connection.
+- The final CI-equivalent hosted run passed on a fresh iPhone 17 Pro simulator
+  (iOS 27.2, local Xcode 27.2), with the documented StoreKit test skipped.
+  `xcodebuild` reported `TEST SUCCEEDED`: 1,159 XCTest cases (7 skipped, 0
+  failures) and 297 Swift Testing tests. `verify_test_counts.py` passed the CI
+  floors with 1,152 non-skipped XCTest cases and 297 Swift Testing tests. The
+  result bundle also reports `Passed` and zero failures.
 
 ## Release status
 
