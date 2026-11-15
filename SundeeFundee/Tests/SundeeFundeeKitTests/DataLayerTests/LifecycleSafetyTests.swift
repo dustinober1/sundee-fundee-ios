@@ -91,6 +91,37 @@ final class LifecycleSafetyTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectActiveWorkoutWriteBlockedAfterDeletion() async throws {
+        let previous = SharedSnapshotStore.defaults
+        let suite = "LifecycleActiveWorkoutSnapshot.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        SharedSnapshotStore.defaults = defaults
+        defer {
+            SharedSnapshotStore.defaults = previous
+            defaults.removePersistentDomain(forName: suite)
+        }
+        // `CompleteSetAppIntent`/`AddRestAppIntent` (including the Watch
+        // process) write this key directly, without a session token.
+        SharedSnapshotStore.writeActiveWorkoutState(
+            ActiveWorkoutState(workoutID: "retained", workoutName: "Retained")
+        )
+        try await AccountDeletionCoordinator(
+            ownerID: "guest_local", accountClient: MockCloudKitClient(),
+            publicClient: MockCloudKitClient(), includePublicRecords: false
+        ).deleteData()
+        SharedSnapshotStore.writeActiveWorkoutState(
+            ActiveWorkoutState(workoutID: "late", workoutName: "Late")
+        )
+        XCTAssertNil(SharedSnapshotStore.readActiveWorkoutState(),
+                     "A retained intent producer must not publish after deletion")
+        SharedSnapshotStore.beginAccountSession()
+        SharedSnapshotStore.writeActiveWorkoutState(
+            ActiveWorkoutState(workoutID: "new", workoutName: "New")
+        )
+        XCTAssertEqual(SharedSnapshotStore.readActiveWorkoutState()?.workoutID, "new")
+    }
+
+    @MainActor
     func testDirectSnapshotWriteBlockedAfterFreeze() async throws {
         let previous = SharedSnapshotStore.defaults
         let suite = "LifecycleDirectSnapshot.\(UUID().uuidString)"
