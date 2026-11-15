@@ -362,7 +362,16 @@ public actor PresenceLocalStore: PresenceLocalStoring {
     }
 
     public static func reopenForNewSession(ownerID: String) async throws {
-        try await PresenceCacheCoordinator.shared.reopen(fileURL: storageURL(ownerID: ownerID))
+        try await reopenForNewSession(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Reopens an account's durable presence fence after a verified,
+    /// non-deleting session activation. `storageRoot` mirrors the
+    /// freeze/recovery seams for isolated tests; nil keeps the default
+    /// application-support path.
+    public static func reopenForNewSession(ownerID: String, storageRoot: URL?) async throws {
+        try await PresenceCacheCoordinator.shared.reopen(
+            fileURL: storageURL(ownerID: ownerID, baseDirectoryURL: storageRoot))
     }
 
     static func recoverInterruptedMigrationPreparation(ownerID: String) async throws {
