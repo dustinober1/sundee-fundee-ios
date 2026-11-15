@@ -211,6 +211,7 @@ public class AuthViewModel: ObservableObject {
     private let guestMigration: GuestMigrationOperation
     private let presenceCleanup: @Sendable (String) async throws -> Void
     private let localFreeze: @Sendable (String) async throws -> Void
+    private let localReopen: @Sendable (String) async throws -> Void
 
     // MARK: - Initialization
 
@@ -246,6 +247,9 @@ public class AuthViewModel: ObservableObject {
             localFreeze: { ownerID in
                 try await Self.defaultLocalFreeze(ownerID: ownerID)
             },
+            localReopen: { ownerID in
+                try await Self.defaultLocalReopen(ownerID: ownerID)
+            },
             restoreSessionOnInit: true
         )
     }
@@ -263,6 +267,7 @@ public class AuthViewModel: ObservableObject {
         guestMigration: @escaping GuestMigrationOperation,
         presenceCleanup: @escaping @Sendable (String) async throws -> Void,
         localFreeze: @escaping @Sendable (String) async throws -> Void = { _ in },
+        localReopen: @escaping @Sendable (String) async throws -> Void = { _ in },
         restoreSessionOnInit: Bool
     ) {
         self.authClient = authClient
@@ -275,6 +280,7 @@ public class AuthViewModel: ObservableObject {
         self.guestMigration = guestMigration
         self.presenceCleanup = presenceCleanup
         self.localFreeze = localFreeze
+        self.localReopen = localReopen
 
         if restoreSessionOnInit {
             Task { [weak self] in
@@ -338,6 +344,11 @@ public class AuthViewModel: ObservableObject {
                 try persistProfile(ownerID: result.userID, email: email, name: name)
 
                 do {
+                    // The destination may have been frozen by an earlier
+                    // sign-out on this device. A verified, non-deleting
+                    // conversion must reopen its sidecars before the migrator
+                    // writes presence/journal data, or every write fails.
+                    try await localReopen(marker.destinationUserID)
                     try await saveUserToCloudKit(marker, using: destination)
                     let migrationResult = try await guestMigration(
                         migrationSource,
@@ -368,12 +379,15 @@ public class AuthViewModel: ObservableObject {
             } else {
                 try await saveUserToCloudKit(result, using: destination)
                 try persistProfile(ownerID: result.userID, email: email, name: name)
-                try persistAuthenticatedUserID(result.userID)
                 await DataClientFactory.unfreezeQueueForNewAuthenticatedSession(
                     ownerID: result.userID
                 )
-                try WorkoutSessionStore.reopenForNewSession(ownerID: result.userID)
-                try await PresenceLocalStore.reopenForNewSession(ownerID: result.userID)
+                // Reopen the account's durable sidecars before committing the
+                // session. A prior interrupted sign-out may have left the
+                // namespace frozen; activation alone would silently drop every
+                // local checkpoint/presence write for the new session.
+                try await localReopen(result.userID)
+                try persistAuthenticatedUserID(result.userID)
                 SharedSnapshotStore.beginAccountSession()
                 sessionManager.activate(
                     client: destination,
@@ -618,10 +632,7 @@ public class AuthViewModel: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        if (sessionStore.read(key: Self.pendingAccountDeletionKey) != nil
-                && loadPendingAccountDeletion() == nil)
-            || (sessionStore.read(key: Self.pendingGuestMigrationKey) != nil
-                && loadPendingGuestMigration() == nil) {
+        if hasUnreadableLifecycleMarker() {
             SharedSnapshotStore.freezeAccountSnapshots()
             errorMessage = "An account recovery record could not be read. Contact support before changing accounts."
             return
@@ -664,6 +675,11 @@ public class AuthViewModel: ObservableObject {
 
             // Restore guest state and local data client if this was a guest session
             if userID == AuthViewModel.guestUserID {
+                // A previous sign-out freezes the guest sidecars before its
+                // Keychain cleanup. If that cleanup was interrupted, the stored
+                // guest session restores as a new process; it must reopen the
+                // namespace or every local write stays fenced for the session.
+                guard await reopenLocalSession(AuthViewModel.guestUserID) else { return }
                 isGuest = true
                 SharedSnapshotStore.beginAccountSession()
                 sessionManager.activate(
@@ -681,20 +697,16 @@ public class AuthViewModel: ObservableObject {
                 return
             }
 
-            do {
-                let credentialState = try await authClient.getCredentialState(forUserID: userID)
-                switch credentialState {
-                case .authorized:
-                    break
-                case .revoked, .notFound, .transferred:
-                    await clearSignedInSession()
-                    errorMessage = "Your Apple sign-in needs to be refreshed. Please sign in again."
-                    return
-                }
-            } catch {
-                // If the credential state check fails, keep the cached session.
-                authLogger.info("Credential state check failed during restore: \(error.localizedDescription)")
+            if await cachedSessionNeedsReauthorization(userID) {
+                await clearSignedInSession()
+                errorMessage = "Your Apple sign-in needs to be refreshed. Please sign in again."
+                return
             }
+
+            // Same reopen-before-activation rule as sign-in: an interrupted
+            // sign-out leaves a persisted freeze that only a verified,
+            // non-deleting session may clear.
+            guard await reopenLocalSession(userID) else { return }
 
             // If userName wasn't in Keychain, try fetching from CloudKit
             let restoredClient = destinationClientFactory()
@@ -713,6 +725,52 @@ public class AuthViewModel: ObservableObject {
             isAuthenticated = true
             needsOnboarding = sessionStore.read(key: "onboarding_complete") == nil
             needsFeatureTour = !needsOnboarding && sessionStore.read(key: "feature_tour_complete") == nil
+        }
+    }
+
+    /// A revoked/transferred/not-found credential means the cached session must
+    /// be cleared. A lookup failure is not revocation evidence: the cached
+    /// session is kept.
+    private func cachedSessionNeedsReauthorization(_ userID: String) async -> Bool {
+        do {
+            let credentialState = try await authClient.getCredentialState(forUserID: userID)
+            switch credentialState {
+            case .authorized:
+                return false
+            case .revoked, .notFound, .transferred:
+                return true
+            }
+        } catch {
+            authLogger.info(
+                "Credential state check failed during restore: \(error.localizedDescription)"
+            )
+            return false
+        }
+    }
+
+    /// A lifecycle marker that exists but cannot be decoded is not permission to
+    /// start a new session; every entry point must fail closed.
+    private func hasUnreadableLifecycleMarker() -> Bool {
+        (sessionStore.read(key: Self.pendingAccountDeletionKey) != nil
+            && loadPendingAccountDeletion() == nil)
+            || (sessionStore.read(key: Self.pendingGuestMigrationKey) != nil
+                && loadPendingGuestMigration() == nil)
+    }
+
+    /// Reopens the owner's durable sidecars before a verified, non-deleting
+    /// activation. A failure leaves the namespace frozen and the session
+    /// uncommitted; it must never be treated as a successful restore.
+    private func reopenLocalSession(_ ownerID: String) async -> Bool {
+        do {
+            try await localReopen(ownerID)
+            return true
+        } catch {
+            authLogger.error(
+                "Local storage could not be reopened during restore: \(String(describing: error))"
+            )
+            self.userID = nil
+            errorMessage = "Local account storage could not be reopened. Please try again."
+            return false
         }
     }
 
@@ -744,6 +802,21 @@ public class AuthViewModel: ObservableObject {
     }
 
     private func clearSignedInSession() async {
+        // This is a forced sign-out (revoked/transferred/not-found). Freeze the
+        // account's durable sidecars before clearing credentials so retained
+        // writers from the restored session cannot keep writing after the
+        // account is no longer authorized on this device. The next verified
+        // sign-in reopens the namespace.
+        let ownerID = userID ?? sessionManager.session.ownerID
+        if ownerID != "signed-out", !ownerID.isEmpty {
+            do {
+                try await localFreeze(ownerID)
+            } catch {
+                authLogger.error(
+                    "Forced sign-out could not freeze local storage: \(String(describing: error))"
+                )
+            }
+        }
         _ = sessionStore.delete(key: KeychainHelper.userIDKey)
         _ = sessionStore.delete(key: KeychainHelper.userEmailKey)
         _ = sessionStore.delete(key: KeychainHelper.userNameKey)
@@ -871,6 +944,9 @@ public class AuthViewModel: ObservableObject {
 
         let destination = destinationClientFactory()
         do {
+            // Relaunch can resume after a crash that left the destination
+            // frozen by an earlier sign-out; reopen before migrating.
+            try await localReopen(marker.destinationUserID)
             try await saveUserToCloudKit(marker, using: destination)
             let migrationResult = try await guestMigration(
                 source,
@@ -1305,6 +1381,21 @@ public class AuthViewModel: ObservableObject {
         try await PresenceLocalStore(
             ownerID: ownerID, baseDirectoryURL: storageRoot
         ).freezeWrites()
+    }
+
+    /// Production assembly for reopening an account's durable sidecars after a
+    /// verified, non-deleting activation. Callers must have already rejected any
+    /// pending deletion/migration marker; this only restores ordinary writes.
+    nonisolated static func defaultLocalReopen(
+        ownerID: String,
+        storageRoot: URL? = nil
+    ) async throws {
+        try WorkoutSessionStore.reopenForNewSession(
+            ownerID: ownerID, storageRoot: storageRoot
+        )
+        try await PresenceLocalStore.reopenForNewSession(
+            ownerID: ownerID, storageRoot: storageRoot
+        )
     }
 
     private nonisolated static func migrateLegacyPresenceIfNeeded(
