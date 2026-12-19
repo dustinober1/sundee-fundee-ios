@@ -80,6 +80,15 @@ public struct ActiveWorkoutView: View {
             }
         }
         .artDecoBackground()
+        .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneToolbar(
+            onPrevious: { isRepsFocused = true },
+            onNext: { isWeightFocused = true },
+            onDone: {
+                isWeightFocused = false
+                isRepsFocused = false
+            }
+        )
         .alert("Abandon Workout?", isPresented: $showAbandonAlert) {
             Button("Keep Going", role: .cancel) { }
             Button("Abandon", role: .destructive) {
