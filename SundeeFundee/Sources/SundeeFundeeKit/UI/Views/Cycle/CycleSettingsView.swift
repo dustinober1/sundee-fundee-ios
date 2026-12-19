@@ -278,14 +278,7 @@ struct CycleSettingsView: View {
         .onAppear {
             loadTrigger += 1
         }
-        .alert("Error", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("OK") { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
+        .errorAlert("Cycle settings problem", message: $errorMessage)
         .onChange(of: terminologyStyle) { _, _ in
             Task { await saveCycleSettings() }
         }
