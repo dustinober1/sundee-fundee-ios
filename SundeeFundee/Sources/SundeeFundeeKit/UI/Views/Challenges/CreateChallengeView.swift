@@ -52,6 +52,7 @@ struct CreateChallengeView: View {
                 }
             }
             .navigationTitle("New Challenge")
+            .keyboardDoneToolbar()
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
