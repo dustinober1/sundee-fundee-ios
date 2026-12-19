@@ -147,8 +147,5 @@ public struct AccountabilityPodCard: View {
             .tint(AppTheme.Accent.orange)
             .padding(.top, AppTheme.Spacing.xs)
         }
-        .sheet(isPresented: $viewModel.showingCreateJoinSheet) {
-            CreateOrJoinPodSheet(viewModel: viewModel, userID: userID, displayName: displayName)
-        }
     }
 }
