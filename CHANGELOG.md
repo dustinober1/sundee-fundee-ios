@@ -70,6 +70,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Benchmark results can now be deleted. Each result in a benchmark's history
+  has a menu with Delete Result (with confirmation), so a mistyped score no
+  longer sticks. Benchmark save and load problems now show an alert instead of
+  failing silently.
 - The Today screen's "Start This Workout" button now opens the actual next
   session in your active program instead of a placeholder screen, and shows
   the real next incomplete session instead of a static day count.
