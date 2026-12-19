@@ -129,6 +129,7 @@ struct CycleSettingsView: View {
                                 .font(AppTheme.Typography.labelMedium)
                                 .foregroundColor(.red)
                             Image(systemName: "chevron.right")
+                                .accessibilityHidden(true)
                                 .font(.caption)
                                 .foregroundColor(AppTheme.Text.secondary)
                         }
@@ -147,6 +148,7 @@ struct CycleSettingsView: View {
                             } else {
                                 HStack(spacing: AppTheme.Spacing.sm) {
                                     Image(systemName: "checkmark.circle.fill")
+                                        .accessibilityHidden(true)
                                     Text("End Period")
                                 }
                                 .font(AppTheme.Typography.labelLarge)
@@ -173,6 +175,7 @@ struct CycleSettingsView: View {
                             } else {
                                 HStack(spacing: AppTheme.Spacing.sm) {
                                     Image(systemName: "drop.fill")
+                                        .accessibilityHidden(true)
                                     Text("Start Period")
                                 }
                                 .font(AppTheme.Typography.labelLarge)
@@ -204,6 +207,7 @@ struct CycleSettingsView: View {
                                 } else {
                                     HStack(spacing: AppTheme.Spacing.sm) {
                                         Image(systemName: "plus.circle.fill")
+                                            .accessibilityHidden(true)
                                         Text("Log Past Period")
                                     }
                                     .font(AppTheme.Typography.labelLarge)
@@ -249,6 +253,7 @@ struct CycleSettingsView: View {
                                         .foregroundColor(AppTheme.Accent.gold)
                                 }
                                 Image(systemName: "chevron.right")
+                                    .accessibilityHidden(true)
                                     .font(.caption)
                                     .foregroundColor(AppTheme.Text.secondary)
                             }
