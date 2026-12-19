@@ -79,14 +79,7 @@ public struct WorkoutsListView: View {
                 ActiveWorkoutView(viewModel: session)
             }
             #endif
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK") { viewModel.errorMessage = nil }
-            } message: {
-                Text(viewModel.errorMessage ?? "")
-            }
+            .errorAlert("Workout history problem", message: $viewModel.errorMessage)
         }
     }
 
@@ -661,6 +654,7 @@ struct NewWorkoutView: View {
             }
             .artDecoBackground()
             .navigationTitle("New Workout")
+            .keyboardDoneToolbar()
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
