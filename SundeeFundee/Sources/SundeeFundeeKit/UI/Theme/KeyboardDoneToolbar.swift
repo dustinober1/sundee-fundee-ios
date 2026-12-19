@@ -18,6 +18,10 @@ extension View {
         onNext: (() -> Void)? = nil,
         onDone: @escaping () -> Void
     ) -> some View {
+        #if os(watchOS)
+        // watchOS has no software keyboard accessory.
+        self
+        #else
         toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 if let onPrevious {
@@ -37,6 +41,7 @@ extension View {
                     .fontWeight(.semibold)
             }
         }
+        #endif
     }
 }
 
