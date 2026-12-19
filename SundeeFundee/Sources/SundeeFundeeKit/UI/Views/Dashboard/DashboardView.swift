@@ -242,14 +242,7 @@ public struct DashboardView: View {
             .navigationDestination(isPresented: $viewModel.navigateToPainTracking) {
                 PainTrackingView()
             }
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK") { viewModel.errorMessage = nil }
-            } message: {
-                Text(viewModel.errorMessage ?? "")
-            }
+            .errorAlert("Today problem", message: $viewModel.errorMessage)
         }
         .id(navigationResetID)
         .onReceive(NotificationCenter.default.publisher(for: .deepLinkRouteOpened)) { notification in
