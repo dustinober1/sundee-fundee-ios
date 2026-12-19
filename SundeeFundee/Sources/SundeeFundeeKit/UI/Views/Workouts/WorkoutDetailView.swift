@@ -43,6 +43,7 @@ public struct WorkoutDetailView: View {
             }
         }
         .navigationTitle(viewModel.workout?.name ?? "Workout")
+        .keyboardDoneToolbar()
         #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
