@@ -10,8 +10,8 @@ struct TodayMoreSheet: View {
     let onStartQuickWorkout: () -> Void
     let onOpenCoachPlan: () -> Void
     let onOpenQuickCheckIn: () -> Void
-    let onOpenLogMax: () -> Void
-    let onOpenPainLog: () -> Void
+    /// Non-nil only when the user isn't in a pod yet.
+    let onOpenPodSetup: (() -> Void)?
 
     var body: some View {
         NavigationStack {
@@ -21,8 +21,36 @@ struct TodayMoreSheet: View {
                     Button("Best Next 20 Min", action: onStartQuickWorkout)
                     Button("Build Coach Plan", action: onOpenCoachPlan)
                     Button("Quick Check-In", action: onOpenQuickCheckIn)
-                    Button("Log Max", action: onOpenLogMax)
-                    Button("Pain Log", action: onOpenPainLog)
+                }
+
+                // Pushed inside this sheet's own stack, so they open reliably
+                // and stay discoverable before the Progress tab has data.
+                Section("Explore") {
+                    NavigationLink {
+                        MaxesListView()
+                    } label: {
+                        Label("Log a Max", systemImage: "scalemass")
+                    }
+                    NavigationLink {
+                        PainTrackingView()
+                    } label: {
+                        Label("Pain Log", systemImage: "bandage")
+                    }
+                    NavigationLink {
+                        BenchmarksListView()
+                    } label: {
+                        Label("Benchmarks", systemImage: "trophy")
+                    }
+                    NavigationLink {
+                        ChallengesView()
+                    } label: {
+                        Label("Challenges", systemImage: "flag.fill")
+                    }
+                    if let onOpenPodSetup {
+                        Button(action: onOpenPodSetup) {
+                            Label("Create or Join a Pod", systemImage: "person.2.fill")
+                        }
+                    }
                 }
 
                 if sections.isEmpty {
