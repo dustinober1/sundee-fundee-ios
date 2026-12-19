@@ -61,14 +61,7 @@ public struct MaxesListView: View {
                     await viewModel.saveMax(exerciseName: name, weight: weight, unit: unit)
                 }
             }
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK") { viewModel.errorMessage = nil }
-            } message: {
-                Text(viewModel.errorMessage ?? "")
-            }
+            .errorAlert("Maxes problem", message: $viewModel.errorMessage)
         }
     }
 
@@ -256,6 +249,7 @@ struct OneRepMaxEntryView: View {
                 }
             }
             .navigationTitle("Log Max")
+            .keyboardDoneToolbar()
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
