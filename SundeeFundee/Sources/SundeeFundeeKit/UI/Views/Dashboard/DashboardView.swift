@@ -34,6 +34,8 @@ public struct DashboardView: View {
     @State private var showingAIWorkout = false
     @State private var previewWorkout: Workout?
     @State private var starterWorkout: Workout?
+    /// Workout to open once the sheet that requested it has finished dismissing.
+    @State private var pendingStarterWorkout: Workout?
     @State private var resumeWorkoutID: String?
     @State private var showingTodayWhy = false
     @State private var showingMoreToday = false
@@ -150,12 +152,9 @@ public struct DashboardView: View {
                 AIWorkoutView()
             }
             #endif
-            .sheet(item: $previewWorkout) { workout in
+            .sheet(item: $previewWorkout, onDismiss: presentPendingStarterWorkout) { workout in
                 WorkoutPreviewSheet(workout: workout) { workoutToStart in
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        starterWorkout = workoutToStart
-                    }
+                    pendingStarterWorkout = workoutToStart
                 }
             }
             .sheet(item: $starterWorkout) { workout in
@@ -197,7 +196,7 @@ public struct DashboardView: View {
             .sheet(isPresented: $showingCycleEducation) {
                 CyclePhaseEducationView()
             }
-            .sheet(item: $readinessRoute) { route in
+            .sheet(item: $readinessRoute, onDismiss: presentPendingStarterWorkout) { route in
                 switch route {
                 case .details:
                     ReadinessDetailsSheet(
@@ -208,10 +207,10 @@ public struct DashboardView: View {
                         onRetry: { Task { await readinessViewModel.retry() } },
                         canRetry: readinessViewModel.canRetry,
                         onStartWorkout: {
-                            readinessRoute = nil
                             Task {
-                                try? await Task.sleep(for: .milliseconds(300))
-                                starterWorkout = await viewModel.buildStarterWorkout()
+                                // Build first, then dismiss: onDismiss opens the workout.
+                                pendingStarterWorkout = await viewModel.buildStarterWorkout()
+                                readinessRoute = nil
                             }
                         },
                         onShare: {
@@ -351,6 +350,14 @@ public struct DashboardView: View {
             }
         }
         .frame(maxWidth: 1100)
+    }
+
+    /// Opens a workout that a just-dismissed sheet asked for. Presenting from
+    /// `onDismiss` avoids the dropped-sheet race of a fixed delay.
+    private func presentPendingStarterWorkout() {
+        guard let workout = pendingStarterWorkout else { return }
+        pendingStarterWorkout = nil
+        starterWorkout = workout
     }
 
     private var accountabilityPodSection: some View {
