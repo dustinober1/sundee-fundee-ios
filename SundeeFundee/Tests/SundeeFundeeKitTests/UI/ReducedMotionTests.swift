@@ -1,6 +1,6 @@
+@testable import SundeeFundeeKit
 import SwiftUI
 import XCTest
-@testable import SundeeFundeeKit
 
 final class ReducedMotionTests: XCTestCase {
     func testAnimationIsDroppedWhenReduceMotionIsOn() {
