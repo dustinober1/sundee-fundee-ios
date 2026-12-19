@@ -348,11 +348,13 @@ private struct PhaseCard: View {
                         Spacer()
                         
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .accessibilityHidden(true)
                             .font(.caption)
                             .foregroundColor(AppTheme.Text.secondary)
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
@@ -572,10 +574,12 @@ private struct FAQCard: View {
                         Spacer()
                         
                         Image(systemName: isExpanded ? "chevron.up.circle.fill" : "chevron.down.circle")
+                            .accessibilityHidden(true)
                             .foregroundColor(AppTheme.Accent.gold)
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                 
                 if isExpanded {
                     Text(answer)
