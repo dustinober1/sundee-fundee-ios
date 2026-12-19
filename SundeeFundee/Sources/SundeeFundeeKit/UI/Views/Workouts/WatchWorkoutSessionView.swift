@@ -8,6 +8,7 @@ import SwiftUI
 @available(iOS 18.0, macOS 15.0, watchOS 11.0, *)
 public struct WatchWorkoutSessionView: View {
     @ObservedObject var viewModel: ActiveWorkoutSessionViewModel
+    @ScaledMetric(relativeTo: .largeTitle) private var restTimerFontSize: CGFloat = 34
     @Environment(\.dismiss) private var dismiss
     @State private var actualReps: Int = 10
     @State private var completedWeight: Double = 0
@@ -155,7 +156,9 @@ public struct WatchWorkoutSessionView: View {
                 .foregroundColor(AppTheme.Accent.gold)
 
             Text(formattedRestTime)
-                .font(.system(size: 34, weight: .bold, design: .monospaced))
+                .font(.system(size: restTimerFontSize, weight: .bold, design: .monospaced))
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
                 .foregroundColor(AppTheme.Text.primary)
 
             if let nextExercise = viewModel.currentExercise {
