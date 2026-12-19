@@ -50,13 +50,13 @@ extension View {
     /// Done-only keyboard accessory that resigns whatever field is first responder.
     /// Use on forms with a few independent numeric fields.
     public func keyboardDoneToolbar() -> some View {
-        keyboardDoneToolbar(onDone: {
+        keyboardDoneToolbar {
             #if canImport(UIKit) && os(iOS)
             UIApplication.shared.sendAction(
                 #selector(UIResponder.resignFirstResponder),
                 to: nil, from: nil, for: nil
             )
             #endif
-        })
+        }
     }
 }
