@@ -11,6 +11,8 @@ public struct WorkoutsListView: View {
     @State private var activeWorkoutSession: ActiveWorkoutSessionViewModel?
     @StateObject private var bestNextViewModel = BestNextWorkoutViewModel()
     @EnvironmentObject private var authViewModel: AuthViewModel
+    /// Workouts swiped for deletion, held until the user confirms.
+    @State private var pendingDeletion: [WorkoutListItem] = []
 
     public init() {}
 
@@ -256,15 +258,34 @@ public struct WorkoutsListView: View {
                             viewModel.filteredWorkouts.indices.contains(index) ? viewModel.filteredWorkouts[index] : nil
                         }
 
+                        pendingDeletion = itemsToDelete
+                    }
+                }
+                .listStyle(.plain)
+                .confirmationDialog(
+                    pendingDeletion.count == 1
+                        ? "Delete \"\(pendingDeletion[0].name)\"?"
+                        : "Delete \(pendingDeletion.count) workouts?",
+                    isPresented: Binding(
+                        get: { !pendingDeletion.isEmpty },
+                        set: { if !$0 { pendingDeletion = [] } }
+                    ),
+                    titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) {
+                        let items = pendingDeletion
+                        pendingDeletion = []
                         Task {
-                            for item in itemsToDelete {
+                            for item in items {
                                 guard case let .workout(workoutId) = item.source else { continue }
                                 await viewModel.deleteWorkout(id: workoutId)
                             }
                         }
                     }
+                    Button("Cancel", role: .cancel) { pendingDeletion = [] }
+                } message: {
+                    Text("This removes it from your history and can't be undone.")
                 }
-                .listStyle(.plain)
             }
         }
     }
