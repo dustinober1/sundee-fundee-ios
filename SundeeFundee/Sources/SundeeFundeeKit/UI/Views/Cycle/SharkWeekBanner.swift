@@ -12,6 +12,7 @@ struct SharkWeekBanner: View {
     var onDismiss: (() -> Void)?
 
     @State private var isPulsing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var bannerTitle: String {
         switch terminologyStyle {
@@ -66,11 +67,14 @@ struct SharkWeekBanner: View {
         .scaleEffect(isPulsing ? 0.98 : 1.0)
         .shadow(color: AppTheme.Accent.orange.opacity(isPulsing ? 0.25 : 0.45), radius: isPulsing ? 2 : 4, y: 1)
         .animation(
-            .easeInOut(duration: 1.2).repeatForever(autoreverses: true),
+            Animation.easeInOut(duration: 1.2)
+                .repeatForever(autoreverses: true)
+                .respectingReduceMotion(reduceMotion),
             value: isPulsing
         )
         .onAppear {
-            isPulsing = true
+            // Reduce Motion: stay in the resting state instead of looping.
+            isPulsing = !reduceMotion
         }
         .accessibilityLabel("\(bannerTitle) — cycle phase active")
     }
