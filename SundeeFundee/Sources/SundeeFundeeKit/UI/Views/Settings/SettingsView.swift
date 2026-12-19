@@ -290,7 +290,7 @@ public struct SettingsView: View {
             } message: {
                 Text("This will permanently delete all your workouts, benchmarks, and settings. This action cannot be undone.")
             }
-            .alert("Error", isPresented: Binding(
+            .alert("Settings problem", isPresented: Binding(
                 get: {
                     authViewModel.errorMessage != nil
                         || viewModel.errorMessage != nil
