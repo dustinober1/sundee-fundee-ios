@@ -8,6 +8,8 @@ import SwiftUI
 @available(iOS 18.0, macOS 15.0, watchOS 11.0, *)
 public struct MaxesListView: View {
     @StateObject private var viewModel = MaxesListViewModel()
+    /// Maxes swiped for deletion, held until the user confirms.
+    @State private var pendingDeletion: [OneRepMaxItem] = []
 
     public init() {}
 
@@ -107,13 +109,33 @@ public struct MaxesListView: View {
                 #endif
             }
             .onDelete { indexSet in
-                for index in indexSet {
-                    let max = viewModel.maxes[index]
-                    Task { await viewModel.deleteMax(id: max.id) }
+                pendingDeletion = indexSet.compactMap { index in
+                    viewModel.maxes.indices.contains(index) ? viewModel.maxes[index] : nil
                 }
             }
         }
         .listStyle(.plain)
+        .confirmationDialog(
+            pendingDeletion.count == 1
+                ? "Delete \(pendingDeletion[0].exerciseName) max?"
+                : "Delete \(pendingDeletion.count) maxes?",
+            isPresented: Binding(
+                get: { !pendingDeletion.isEmpty },
+                set: { if !$0 { pendingDeletion = [] } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                let items = pendingDeletion
+                pendingDeletion = []
+                Task {
+                    for max in items { await viewModel.deleteMax(id: max.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingDeletion = [] }
+        } message: {
+            Text("This removes it from your history and can't be undone.")
+        }
     }
 }
 
