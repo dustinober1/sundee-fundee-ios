@@ -716,6 +716,131 @@ struct AuthViewModelTests {
         #expect(!viewModel.isLoading)
     }
 
+    @Test("guest restore reopens isolated sidecars before migrating legacy presence")
+    func guestRestoreAfterInterruptedSignOutUsesIsolatedLegacyPresenceRoot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "guest-restore-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let previousDefaults = SharedSnapshotStore.defaults
+        SharedSnapshotStore.defaults = defaults
+        defer {
+            SharedSnapshotStore.defaults = previousDefaults
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let owner = AuthViewModel.guestUserID
+        let legacyURL = root
+            .appendingPathComponent("SundeeFundee", isDirectory: true)
+            .appendingPathComponent("daily-presence.json")
+        try FileManager.default.createDirectory(
+            at: legacyURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let legacyRecord = DailyPresenceRecord(
+            dayKey: "2026-11-14",
+            timeZoneIdentifier: "UTC",
+            firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400)
+        )
+        let legacyEncoder = JSONEncoder()
+        legacyEncoder.dateEncodingStrategy = .iso8601
+        let encodedRecord = try legacyEncoder.encode(legacyRecord)
+        let records = try #require(
+            JSONSerialization.jsonObject(with: encodedRecord) as? [String: Any]
+        )
+        let legacyEnvelope: [String: Any] = [
+            "ownerID": "",
+            "records": [records],
+            "pendingRevisions": [:],
+            "nextRevision": 1
+        ]
+        try JSONSerialization.data(withJSONObject: legacyEnvelope)
+            .write(to: legacyURL, options: .atomic)
+
+        // Model a sidecar freeze left by sign-out before its Keychain cleanup
+        // was interrupted. Both production file stores use only this test root.
+        try await AuthViewModel.defaultLocalFreeze(ownerID: owner, storageRoot: root)
+        let sessionStore = TestAuthSessionStore()
+        sessionStore.save(key: KeychainHelper.userIDKey, value: owner)
+        let client = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: client)
+        let viewModel = AuthViewModel(
+            authClient: TestAppleAuthClient(result: makeAuthResult(userID: owner)),
+            sessionStore: sessionStore,
+            sessionManager: manager,
+            destinationClientFactory: { client },
+            localClientFactory: { client },
+            guestMigration: { _, _, _, _, _ in throw DataError.lifecycleFrozen },
+            presenceCleanup: { _ in },
+            localReopen: { requestedOwner in
+                try await AuthViewModel.defaultLocalReopen(
+                    ownerID: requestedOwner,
+                    storageRoot: root
+                )
+            },
+            legacyPresenceMigration: { requestedOwner in
+                try await AuthViewModel.migrateLegacyPresenceIfNeeded(
+                    to: PresenceLocalStore(ownerID: requestedOwner, baseDirectoryURL: root),
+                    ownerID: requestedOwner,
+                    storageRoot: root
+                )
+            },
+            restoreSessionOnInit: false
+        )
+
+        await viewModel.restoreSession()
+
+        #expect(viewModel.isAuthenticated)
+        #expect(viewModel.isGuest)
+        #expect(viewModel.userID == owner)
+        #expect(!FileManager.default.fileExists(atPath: legacyURL.path))
+        let restored = try await PresenceLocalStore(ownerID: owner, baseDirectoryURL: root)
+            .load(ownerID: owner)
+        #expect(restored.map(\.dayKey) == ["2026-11-14"])
+        let nextRecord = DailyPresenceRecord(
+            dayKey: "2026-11-15",
+            timeZoneIdentifier: "UTC",
+            firstOpenDate: Date(timeIntervalSince1970: 1_794_700_800)
+        )
+        _ = try await PresenceLocalStore(ownerID: owner, baseDirectoryURL: root)
+            .save(nextRecord, ownerID: owner)
+    }
+
+    @Test("orphaned cached profile fields are cleared before another subject signs in")
+    func partialSignOutCacheCleanupPreventsCrossSubjectInheritance() async {
+        let sessionStore = TestAuthSessionStore()
+        sessionStore.save(key: AuthViewModel.profileOwnerKey, value: "account-a")
+        sessionStore.save(key: KeychainHelper.userEmailKey, value: "a@example.com")
+        sessionStore.save(key: KeychainHelper.userNameKey, value: "Account A")
+        let client = MockCloudKitClient()
+        let manager = TestAuthDataSessionManager(ownerID: "signed-out", client: client)
+        let viewModel = AuthViewModel(
+            authClient: TestAppleAuthClient(result: makeAuthResult(userID: "account-b")),
+            sessionStore: sessionStore,
+            sessionManager: manager,
+            destinationClientFactory: { client },
+            localClientFactory: { client },
+            guestMigration: { _, _, _, _, _ in throw DataError.lifecycleFrozen },
+            presenceCleanup: { _ in },
+            restoreSessionOnInit: false
+        )
+
+        // This is the residue when resetState deleted userID and was
+        // interrupted before its remaining profile-cache deletions.
+        await viewModel.restoreSession()
+        #expect(sessionStore.read(key: AuthViewModel.profileOwnerKey) == nil)
+        #expect(sessionStore.read(key: KeychainHelper.userEmailKey) == nil)
+        #expect(sessionStore.read(key: KeychainHelper.userNameKey) == nil)
+        #expect(viewModel.userEmail == nil)
+        #expect(viewModel.userName == nil)
+
+        await viewModel.signInWithApple()
+        #expect(viewModel.userID == "account-b")
+        #expect(viewModel.userEmail == "avery@example.com")
+        #expect(viewModel.userName == "Avery")
+        #expect(sessionStore.read(key: AuthViewModel.profileOwnerKey) == "account-b")
+    }
+
     @Test("corrupt migration marker cannot be bypassed by guest entry")
     func corruptMigrationBlocksGuestEntry() {
         let store = TestAuthSessionStore()
@@ -1732,6 +1857,11 @@ struct AuthViewModelTests {
         let sourceOwner = "guest-owner"
         let destinationOwner = "account-owner"
 
+        // Model a process interruption after the source sidecars were frozen
+        // for migration but before cleanup produced its receipt. Recovery in
+        // defaultGuestMigration must reopen these exact production stores.
+        try await AuthViewModel.defaultLocalFreeze(ownerID: sourceOwner, storageRoot: root)
+
         // Seed a legacy (owner-less) presence file under the storage root.
         let legacyURL = root.appendingPathComponent("SundeeFundee", isDirectory: true)
             .appendingPathComponent("daily-presence.json")
@@ -1782,6 +1912,16 @@ struct AuthViewModelTests {
             progress: { _ in }, storageRoot: root)
         #expect(try await source.migrationCleanupReceipt() != nil)
 
+        // Model interruption after the cleanup receipt was persisted but before
+        // cleanup finished. Receipt recovery must not reopen either source sidecar.
+        let retainedSourceJournal = WorkoutSessionStore.production(
+            ownerID: sourceOwner, storageRoot: root
+        )
+        let retainedSourcePresence = PresenceLocalStore(
+            ownerID: sourceOwner, baseDirectoryURL: root
+        )
+        try await AuthViewModel.defaultLocalFreeze(ownerID: sourceOwner, storageRoot: root)
+
         // A legacy presence file appears after the receipt already exists.
         let legacyURL = root.appendingPathComponent("SundeeFundee", isDirectory: true)
             .appendingPathComponent("daily-presence.json")
@@ -1798,6 +1938,35 @@ struct AuthViewModelTests {
         #expect(FileManager.default.fileExists(atPath: legacyURL.path))
         let destinationPresences = try await destinationPresenceStore.load(ownerID: destinationOwner)
         #expect(destinationPresences.isEmpty)
+        for writer in [
+            retainedSourceJournal,
+            WorkoutSessionStore.production(ownerID: sourceOwner, storageRoot: root)
+        ] {
+            do {
+                _ = try await writer.claimEffect(workoutID: "late-workout", key: "completion")
+                Issue.record("Receipt recovery must not reopen the frozen source journal")
+            } catch DataError.lifecycleFrozen {
+                // Receipt-backed cleanup keeps the source namespace fenced.
+            }
+        }
+        for writer in [
+            retainedSourcePresence,
+            PresenceLocalStore(ownerID: sourceOwner, baseDirectoryURL: root)
+        ] {
+            do {
+                _ = try await writer.save(
+                    DailyPresenceRecord(
+                        dayKey: "2026-11-03",
+                        timeZoneIdentifier: "UTC",
+                        firstOpenDate: Date(timeIntervalSince1970: 1_794_614_400)
+                    ),
+                    ownerID: sourceOwner
+                )
+                Issue.record("Receipt recovery must not reopen the frozen source presence store")
+            } catch DataError.lifecycleFrozen {
+                // Receipt-backed cleanup keeps the source namespace fenced.
+            }
+        }
     }
 
     @Test("default guest migration fails closed on an unreadable cleanup receipt")
