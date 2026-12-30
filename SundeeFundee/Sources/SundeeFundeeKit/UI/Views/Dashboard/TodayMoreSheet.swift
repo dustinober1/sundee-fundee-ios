@@ -90,9 +90,6 @@ struct TodayMoreSheet: View {
             Section("Schedule") {
                 if let plan = viewModel.missedWorkoutRecoveryPlan {
                     Text(plan.userSummary)
-                    Button(plan.actionTitle) {
-                        Task { await viewModel.applyMissedWorkoutRecovery() }
-                    }
                 }
             }
         case .firstWeekChecklist:

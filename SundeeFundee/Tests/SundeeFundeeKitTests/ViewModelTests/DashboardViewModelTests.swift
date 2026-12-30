@@ -106,6 +106,69 @@ struct DashboardViewModelTests {
         #expect(viewModel.nextWorkout == nil)
         #expect(viewModel.nextProgramListItem == nil)
     }
+
+    @Test func weeklyCountIgnoresAppleHealthAndMatchesTheWeeklyPlan() async throws {
+        let now = Date()
+        let healthClient = MockHealthKitClient()
+        for _ in 0..<2 {
+            healthClient.addMockWorkout(MockHealthKitClient.createMockWorkout(
+                startDate: now,
+                endDate: now.addingTimeInterval(60),
+                totalEnergyBurned: 100
+            ))
+        }
+        let workouts = [
+            Workout(id: "done", date: now, name: "Done", exercises: [], completedAt: now),
+            Workout(id: "unfinished", date: now, name: "Unfinished", exercises: [])
+        ]
+        let viewModel = DashboardViewModel(
+            healthClient: healthClient,
+            dataClient: ProgramProgressDashboardDataClient(
+                enrolledPrograms: [],
+                sessionRecords: [],
+                workouts: workouts
+            )
+        )
+
+        await viewModel.loadStats()
+        await viewModel.resetWeeklyPlan()
+
+        #expect(viewModel.workoutsThisWeek == 1)
+        #expect(viewModel.weeklyPlanProgress?.completed == viewModel.workoutsThisWeek)
+    }
+
+    @Test func brandNewUserHasNoMissedWorkouts() async {
+        let healthClient = MockHealthKitClient()
+        healthClient.isAvailable = false
+        let viewModel = DashboardViewModel(healthClient: healthClient, dataClient: MockCloudKitClient())
+
+        await viewModel.resetWeeklyPlan()
+
+        #expect(viewModel.weeklyPlanProgress != nil)
+        #expect(viewModel.missedWorkoutRecoveryPlan == nil)
+    }
+
+    @Test func weeklyCountRefreshesWhenItIsAlreadyAboveZero() async throws {
+        let now = Date()
+        let healthClient = MockHealthKitClient()
+        healthClient.isAvailable = false
+        let client = MockCloudKitClient()
+        let viewModel = DashboardViewModel(healthClient: healthClient, dataClient: client)
+
+        try await client.save(
+            Workout(id: "first", date: now, name: "First", exercises: [], completedAt: now),
+            recordType: "Workout"
+        )
+        await viewModel.loadStats()
+        #expect(viewModel.workoutsThisWeek == 1)
+
+        try await client.save(
+            Workout(id: "second", date: now, name: "Second", exercises: [], completedAt: now),
+            recordType: "Workout"
+        )
+        await viewModel.loadStats()
+        #expect(viewModel.workoutsThisWeek == 2)
+    }
 }
 
 private actor EmptyDashboardDataClient: DataClientProtocol {

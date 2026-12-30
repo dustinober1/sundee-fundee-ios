@@ -92,6 +92,28 @@ final class WeeklyPlanServiceTests: XCTestCase {
         XCTAssertNil(progress.nextWorkoutWeekday)
     }
 
+    func testFirstPlanDateIsTheEarliestPlan() async throws {
+        let client = MockCloudKitClient()
+        let service = WeeklyPlanService(dataClient: client)
+        let none = await service.firstPlanDate()
+        XCTAssertNil(none)
+
+        for day in [18, 4, 11] {
+            try await client.save(
+                WeeklyTrainingPlan(
+                    weekStartDate: date(2026, 5, day),
+                    targetWorkoutCount: 3,
+                    preferredWeekdays: [2, 4, 6],
+                    dateCreated: date(2026, 5, day)
+                ),
+                recordType: "WeeklyTrainingPlan"
+            )
+        }
+
+        let first = await service.firstPlanDate()
+        XCTAssertEqual(first, date(2026, 5, 4))
+    }
+
     private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
         var components = DateComponents()
         components.year = year

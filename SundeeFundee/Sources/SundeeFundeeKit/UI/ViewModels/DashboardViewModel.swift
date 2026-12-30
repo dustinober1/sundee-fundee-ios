@@ -138,12 +138,6 @@ public class DashboardViewModel: ObservableObject {
         await loadTodayGuidance(cyclePhaseCache: nil)
     }
 
-    public func applyMissedWorkoutRecovery() async {
-        missedWorkoutRecoveryPlan = nil
-        await loadWeeklyPlan()
-        await loadTodayGuidance(cyclePhaseCache: nil)
-    }
-
     public func buildStarterWorkout() async -> Workout {
         let settings = await loadUserSettings()
         let workout = StarterWorkoutBuilder.build(
@@ -338,36 +332,23 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Private Methods
 
-    private func loadStats() async {
+    func loadStats() async {
         let calendar = Calendar.current
         let now = Date()
-        let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start
         let monthStart = calendar.date(byAdding: .month, value: -1, to: now) ?? now
 
-        if healthClient.isAvailable {
-            do {
-                let workouts = try await healthClient.fetchWorkouts(startDate: weekStart, endDate: nil, limit: 30)
-                if let weekStart {
-                    workoutsThisWeek = workouts.filter { $0.startDate >= weekStart }.count
-                }
-            } catch {
-                // HealthKit not authorized or query failed
-            }
-        }
-
-        if workoutsThisWeek == 0 {
-            do {
-                let recentWorkouts: [Workout] = try await dataClient.fetch(
-                    recordType: "Workout",
-                    predicate: NSPredicate(value: true),
-                    sortDescriptors: [NSSortDescriptor(key: "date", ascending: false)]
-                )
-                if let weekStart {
-                    workoutsThisWeek = recentWorkouts.filter { ($0.completedAt ?? .distantPast) >= weekStart }.count
-                }
-            } catch {
-                // CloudKit unavailable — leave at default 0
-            }
+        // Count only workouts finished in the app, the same as the weekly plan.
+        // Apple Health also holds walks, runs and other apps' sessions, which
+        // made this number disagree with "1 of 3 workouts complete".
+        do {
+            let workouts: [Workout] = try await dataClient.fetchAll(recordType: "Workout")
+            workoutsThisWeek = WeeklyPlanService.completedWorkouts(
+                in: workouts,
+                weekContaining: now,
+                calendar: calendar
+            ).count
+        } catch {
+            // Storage unavailable — keep the last known count
         }
 
         do {
@@ -522,43 +503,14 @@ public class DashboardViewModel: ObservableObject {
             )
             weeklyStreak = StreakService.calculate(workouts: workouts, targetPerWeek: plan.targetWorkoutCount)
 
-            // Compute missed-workout recovery plan
-            let calendar = Calendar.current
-            let now = Date()
-            let currentDay = calendar.component(.weekday, from: now)
-            // Convert to Monday=1 convention used by ScheduleReshuffler
-            let reshufflerDay = ((currentDay + 5) % 7) + 1
-
-            let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? calendar.startOfDay(for: now)
-            let completedWorkoutDays = Set(
-                workouts
-                    .compactMap { $0.completedAt }
-                    .filter { $0 >= weekStart }
-                    .map { weekday in
-                        let weekday = calendar.component(.weekday, from: weekday)
-                        return ((weekday + 5) % 7) + 1
-                    }
-            )
-
-            let missedDays = Set(plan.preferredWeekdays.filter { day in
-                day < reshufflerDay && !completedWorkoutDays.contains(day)
-            })
-
-            let plannedSessions = plan.preferredWeekdays.map { day in
-                ScheduleReshuffler.PlannedSession(
-                    dayOfWeek: day,
-                    sessionName: "Workout",
-                    focus: "Strength",
-                    estimatedMinutes: 45,
-                    priority: .compound
-                )
-            }
-
+            // Every user gets a default plan, so days before they started
+            // must not count as missed.
+            let firstPlanDate = await service.firstPlanDate() ?? plan.dateCreated
+            let firstWorkoutDate = workouts.compactMap(\.completedAt).min() ?? firstPlanDate
             missedWorkoutRecoveryPlan = MissedWorkoutRecoveryService.recoveryPlan(
-                weeklyPlan: plannedSessions,
-                completedDays: completedWorkoutDays,
-                missedDays: missedDays,
-                currentDay: reshufflerDay
+                preferredWeekdays: plan.preferredWeekdays,
+                workouts: workouts,
+                startedOn: min(firstPlanDate, firstWorkoutDate)
             )
         }
     }

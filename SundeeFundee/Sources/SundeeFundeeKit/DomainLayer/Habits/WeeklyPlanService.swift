@@ -20,6 +20,12 @@ public actor WeeklyPlanService {
         return plans.first { calendar.isDate($0.weekStartDate, inSameDayAs: weekStart) }
     }
 
+    /// When the user's first weekly plan was made, or `nil` if there is none.
+    public func firstPlanDate() async -> Date? {
+        let plans: [WeeklyTrainingPlan] = (try? await dataClient.fetchAll(recordType: Self.recordType)) ?? []
+        return plans.map(\.dateCreated).min()
+    }
+
     public func createOrUpdateCurrentPlan(
         targetWorkoutCount: Int,
         preferredWeekdays: [Int],
@@ -46,19 +52,27 @@ public actor WeeklyPlanService {
         return plan
     }
 
+    /// Workouts finished during the calendar week that contains `date`.
+    /// Every "workouts this week" count on Today uses this, so they agree.
+    public static func completedWorkouts(
+        in workouts: [Workout],
+        weekContaining date: Date,
+        calendar: Calendar = .current
+    ) -> [Workout] {
+        guard let week = calendar.dateInterval(of: .weekOfYear, for: date) else { return [] }
+        return workouts.filter { workout in
+            guard let completedAt = workout.completedAt else { return false }
+            return completedAt >= week.start && completedAt < week.end
+        }
+    }
+
     public func progress(
         plan: WeeklyTrainingPlan,
         workouts: [Workout],
         cyclePhase: CyclePhase? = nil,
         now: Date = Date()
     ) -> WeeklyPlanProgress {
-        let weekStart = startOfWeek(containing: now)
-        let weekEnd = calendar.date(byAdding: .day, value: 7, to: weekStart)
-            ?? weekStart.addingTimeInterval(7 * 24 * 60 * 60)
-        let completed = workouts.filter { workout in
-            guard let completedAt = workout.completedAt else { return false }
-            return completedAt >= weekStart && completedAt < weekEnd
-        }
+        let completed = Self.completedWorkouts(in: workouts, weekContaining: now, calendar: calendar)
         let next = suggestNextWorkoutDay(
             plan: plan,
             completedCount: completed.count,

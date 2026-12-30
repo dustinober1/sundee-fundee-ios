@@ -78,6 +78,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to remove it.
 - Readiness can now suggest Recover when there isn't much data yet. Before, days
   with low scores were shown as Maintain.
+- "This Week" on Today now counts only workouts you finish in the app, so it
+  matches your weekly plan and updates after each workout. Before, it could also
+  count walks, runs and other apps' workouts from Apple Health.
+- Today no longer shows the same "Continue" suggestion twice.
+- Missed-workout suggestions now check the days you actually planned. Before,
+  they looked one day late, could flag a whole new week as missed on Sundays,
+  and could count days from before you started using the app.
+- Removed the "Recover this week" button, which never changed your schedule. A
+  short note now says how many planned workouts you missed.
 - Rising training volume no longer triggers a false plateau warning around New
   Year.
 - Benchmark results can now be deleted. Each result in a benchmark's history
