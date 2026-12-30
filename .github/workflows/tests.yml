@@ -150,6 +150,16 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/sf-derived-data" \
             2>&1 | tee "$RUNNER_TEMP/ios-release-build.log"
 
+      # Not embedded in the iOS app yet, so nothing else would compile it.
+      - name: Build Watch app and widgets (simulator only)
+        working-directory: SundeeFundeeApp
+        run: |
+          set -o pipefail
+          xcodebuild build -project SundeeFundee.xcodeproj -scheme SundeeFundeeWatch \
+            -destination "generic/platform=watchOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/sf-derived-data" \
+            2>&1 | tee "$RUNNER_TEMP/watch-build.log"
+
       - name: Run iOS test target
         working-directory: SundeeFundeeApp
         run: |
@@ -193,6 +203,7 @@ jobs:
           path: |
             ${{ runner.temp }}/ios-tests.log
             ${{ runner.temp }}/ios-release-build.log
+            ${{ runner.temp }}/watch-build.log
             ${{ runner.temp }}/ios-tests.xcresult
             ${{ runner.temp }}/simulators.json
           if-no-files-found: warn

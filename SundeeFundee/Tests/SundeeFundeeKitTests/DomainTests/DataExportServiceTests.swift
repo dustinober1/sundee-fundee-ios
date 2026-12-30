@@ -394,6 +394,34 @@ struct DataExportServiceTests {
         #expect(retriedWorkoutSection.recordCount == 1)
     }
 
+    @Test("Record types from held-back features do not make an export partial")
+    func testExportToleratesMissingUnreleasedRecordTypes() async throws {
+        let client = MockCloudKitClient()
+        for recordType in ReleaseFeatures.unreleasedRecordTypes {
+            client.setFetchFailure(
+                true,
+                for: recordType,
+                error: .schemaNotDeployed(recordType: recordType, detail: "missing")
+            )
+        }
+        let service = DataExportService(dataClient: client)
+
+        let data = await service.exportAll()
+        #expect(!data.exportSections.contains { $0.status == .failed })
+        #expect(data.exportSections.first { $0.id == "accountability-pod" }?.status == .empty)
+
+        // Released types and other pod errors must still be reported.
+        client.setFetchFailure(
+            true,
+            for: "Workout",
+            error: .schemaNotDeployed(recordType: "Workout", detail: "missing")
+        )
+        client.setFetchFailure(true, for: PodEncouragement.recordType)
+        let failing = await service.exportAll()
+        let failedIDs = failing.exportSections.filter { $0.status == .failed }.map(\.id)
+        #expect(Set(failedIDs) == ["workout", "pod-encouragement"])
+    }
+
     @Test("Registry export includes manual period logs without exporting public tokens")
     func testExportIncludesPeriodLogsAndExcludesPublicSharedRecords() async throws {
         let client = MockCloudKitClient()

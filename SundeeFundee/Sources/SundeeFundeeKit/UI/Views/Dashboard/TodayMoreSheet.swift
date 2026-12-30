@@ -10,7 +10,7 @@ struct TodayMoreSheet: View {
     let onStartQuickWorkout: () -> Void
     let onOpenCoachPlan: () -> Void
     let onOpenQuickCheckIn: () -> Void
-    /// Non-nil only when the user isn't in a pod yet.
+    /// Non-nil only when pods are released and the user isn't in one yet.
     let onOpenPodSetup: (() -> Void)?
 
     var body: some View {

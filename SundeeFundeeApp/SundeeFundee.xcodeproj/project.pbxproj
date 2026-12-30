@@ -121,7 +121,6 @@
 		94345D4D4B88907DAD891885 /* PlateCalculatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64EDF3080400F6A3986CF1B1 /* PlateCalculatorTests.swift */; };
 		94CFBC469A0F90AA98337938 /* WorkoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8F61D5CD8005B9566EF4AB6 /* WorkoutTests.swift */; };
 		9581E7C0D5D8BC0F721E8774 /* ReturnToLiftingRampServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACFCA15C4A8840F4BA9E0C6C /* ReturnToLiftingRampServiceTests.swift */; };
-		960762A25A0CAA52014F6A68 /* SundeeFundeeWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = E4D6240705A6135754EAFA3E /* SundeeFundeeWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		96A61B08337E75EBA9129B65 /* CyclePhaseWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BB81604CE719EA30315E29D /* CyclePhaseWidget.swift */; };
 		9820C2EEDF75E08DE860CD53 /* CoachDecisionPacketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A015253BACCBC71307E1EEE /* CoachDecisionPacketTests.swift */; };
 		99604490D3B7CCAEBECCC838 /* SundeeFundeeScreenshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDDE08C33FC401CAE6D77501 /* SundeeFundeeScreenshotTests.swift */; };
@@ -238,13 +237,6 @@
 			remoteGlobalIDString = 91E1EB2EC13A22297ECD0A0A;
 			remoteInfo = SundeeFundeeWatchWidgetsExtension;
 		};
-		B1CCEE021807DD17EB35690C /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = A23AA027FBDBC591792DA380 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = E99552941727229ACED52CFE;
-			remoteInfo = SundeeFundeeWatch;
-		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -257,17 +249,6 @@
 				57C9E7984DFA95EB001DD913 /* SundeeFundeeWidgetsExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		CE4AD0CDCF55EBCD01E01B57 /* Embed Watch Content */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
-			dstSubfolderSpec = 16;
-			files = (
-				960762A25A0CAA52014F6A68 /* SundeeFundeeWatch.app in Embed Watch Content */,
-			);
-			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		F2284BD4A59BBA31515A6BA5 /* Embed Foundation Extensions */ = {
@@ -971,13 +952,11 @@
 				71BF2BFB19B604FE2546224E /* Resources */,
 				3A47C591BC0F4800CB523504 /* Frameworks */,
 				36E14959B1240696107D9659 /* Embed Foundation Extensions */,
-				CE4AD0CDCF55EBCD01E01B57 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				7BEF99D262DDD2CBDB649C9E /* PBXTargetDependency */,
-				42F812F23D9261799FF3E6BC /* PBXTargetDependency */,
 			);
 			name = SundeeFundee;
 			packageProductDependencies = (
@@ -1358,11 +1337,6 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		42F812F23D9261799FF3E6BC /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = E99552941727229ACED52CFE /* SundeeFundeeWatch */;
-			targetProxy = B1CCEE021807DD17EB35690C /* PBXContainerItemProxy */;
-		};
 		5FED1D100CCD57AE684746D5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 91E1EB2EC13A22297ECD0A0A /* SundeeFundeeWatchWidgetsExtension */;

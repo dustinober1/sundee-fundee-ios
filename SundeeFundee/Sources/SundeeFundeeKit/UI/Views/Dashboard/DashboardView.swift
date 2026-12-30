@@ -93,7 +93,7 @@ public struct DashboardView: View {
             .task {
                 let currentUserID = authViewModel.userID ?? AuthViewModel.guestUserID
                 async let engagementLoad: Void = engagementViewModel.load()
-                async let podLoad: Void = podViewModel.load(userID: currentUserID)
+                async let podLoad: Void = loadPodIfReleased(userID: currentUserID)
                 await viewModel.loadData(cyclePhaseCache: cyclePhaseCache)
                 await refreshReadiness()
                 _ = await engagementLoad
@@ -102,7 +102,7 @@ public struct DashboardView: View {
             .refreshable {
                 let currentUserID = authViewModel.userID ?? AuthViewModel.guestUserID
                 async let engagementLoad: Void = engagementViewModel.load()
-                async let podLoad: Void = podViewModel.load(userID: currentUserID)
+                async let podLoad: Void = loadPodIfReleased(userID: currentUserID)
                 await viewModel.loadData(cyclePhaseCache: cyclePhaseCache)
                 await refreshReadiness()
                 _ = await engagementLoad
@@ -189,7 +189,9 @@ public struct DashboardView: View {
                     onStartQuickWorkout: { chooseMoreAction(.quickWorkout) },
                     onOpenCoachPlan: { chooseMoreAction(.coachPlan) },
                     onOpenQuickCheckIn: { chooseMoreAction(.quickCheckIn) },
-                    onOpenPodSetup: podViewModel.pod == nil ? { chooseMoreAction(.podSetup) } : nil
+                    onOpenPodSetup: ReleaseFeatures.accountabilityPods && podViewModel.pod == nil
+                        ? { chooseMoreAction(.podSetup) }
+                        : nil
                 )
             }
             .sheet(isPresented: $podViewModel.showingCreateJoinSheet) {
@@ -367,6 +369,11 @@ public struct DashboardView: View {
         guard let workout = pendingStarterWorkout else { return }
         pendingStarterWorkout = nil
         starterWorkout = workout
+    }
+
+    private func loadPodIfReleased(userID: String) async {
+        guard ReleaseFeatures.accountabilityPods else { return }
+        await podViewModel.load(userID: userID)
     }
 
     /// Only shown once the user is in a pod. Setup lives in "More Today" so the

@@ -51,8 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ramp already in progress is never reset by starting a return.
 - Today now opens with the day's primary action right under the greeting. The
   Shortcuts card moved into More Today (as an Explore section with Log a Max,
-  Pain Log, Benchmarks, and Challenges), and the accountability pod card only
-  appears once you've joined a pod; creating or joining one is in More Today.
+  Pain Log, Benchmarks, and Challenges).
+- Accountability pods and the Apple Watch app are held back from this release
+  until they work across accounts and devices.
 - Actions chosen in More Today (start a workout, quick check-in, coach plan)
   now open reliably after the sheet closes.
 - Error alerts now say what went wrong (for example "Insights unavailable")
