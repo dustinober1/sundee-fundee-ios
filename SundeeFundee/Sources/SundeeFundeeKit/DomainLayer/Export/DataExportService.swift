@@ -159,6 +159,12 @@ public struct DataExportService: Sendable {
                         failureMessage: valid ? nil : "Some stored records could not be validated. Original fields are retained."
                     )
                 )
+            } catch DataError.schemaNotDeployed
+                where ReleaseFeatures.unreleasedRecordTypes.contains(storageName) {
+                // The feature never shipped, so there is nothing to export.
+                sources.append(
+                    ExportedRecordSource(storageName: storageName, status: .empty)
+                )
             } catch {
                 // Do not serialize raw error details, which may contain
                 // account or infrastructure information. The failure remains
