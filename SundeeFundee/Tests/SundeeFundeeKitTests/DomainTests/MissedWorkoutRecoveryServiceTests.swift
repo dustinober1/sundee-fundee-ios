@@ -206,4 +206,88 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
         )
         XCTAssertNil(result)
     }
+
+    // MARK: - Calendar Weekdays
+
+    private let mondayWednesdayFriday = [2, 4, 6]
+
+    private func calendar(firstWeekday: Int) throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        calendar.firstWeekday = firstWeekday
+        return calendar
+    }
+
+    /// Noon on a day in May 2026. The 17th is a Sunday, the 18th a Monday.
+    private func may(_ day: Int) throws -> Date {
+        try XCTUnwrap(calendar(firstWeekday: 1).date(
+            from: DateComponents(year: 2026, month: 5, day: day, hour: 12)
+        ))
+    }
+
+    private func workout(on date: Date) -> Workout {
+        Workout(id: UUID().uuidString, date: date, name: "Done", exercises: [], completedAt: date)
+    }
+
+    func testWeekdays_TrainingOnPlannedDays_IsNotMissed() throws {
+        for firstWeekday in [1, 2] {
+            let calendar = try calendar(firstWeekday: firstWeekday)
+            let done = [workout(on: try may(18)), workout(on: try may(20))]
+            // Checked on Thursday and Friday, after Monday and Wednesday sessions.
+            for day in [21, 22] {
+                XCTAssertNil(MissedWorkoutRecoveryService.recoveryPlan(
+                    preferredWeekdays: mondayWednesdayFriday,
+                    workouts: done,
+                    now: try may(day),
+                    calendar: calendar
+                ), "Week starting on \(firstWeekday), May \(day)")
+            }
+        }
+    }
+
+    func testWeekdays_MissedMonday_IsFoundOnTuesdayAndCountedOnce() throws {
+        for firstWeekday in [1, 2] {
+            let calendar = try calendar(firstWeekday: firstWeekday)
+            XCTAssertNil(MissedWorkoutRecoveryService.recoveryPlan(
+                preferredWeekdays: mondayWednesdayFriday,
+                workouts: [],
+                now: try may(18),
+                calendar: calendar
+            ), "Monday isn't over yet")
+
+            let plan = MissedWorkoutRecoveryService.recoveryPlan(
+                preferredWeekdays: mondayWednesdayFriday,
+                workouts: [],
+                now: try may(19),
+                calendar: calendar
+            )
+            XCTAssertEqual(plan?.userSummary, "Rescheduled 1 workout")
+        }
+    }
+
+    func testWeekdays_SundayStartsOrEndsTheWeek() throws {
+        // Week starts Sunday: nothing planned has come up yet.
+        XCTAssertNil(MissedWorkoutRecoveryService.recoveryPlan(
+            preferredWeekdays: mondayWednesdayFriday,
+            workouts: [],
+            now: try may(17),
+            calendar: try calendar(firstWeekday: 1)
+        ))
+        // Week starts Monday: Sunday is the last day, so all three were missed.
+        XCTAssertEqual(MissedWorkoutRecoveryService.recoveryPlan(
+            preferredWeekdays: mondayWednesdayFriday,
+            workouts: [],
+            now: try may(17),
+            calendar: try calendar(firstWeekday: 2)
+        )?.userSummary, "Rescheduled 2 workouts, dropped 1 session")
+    }
+
+    func testWeekdays_PlannedSundayIsMissedOnMondayWhenWeekStartsSunday() throws {
+        XCTAssertNotNil(MissedWorkoutRecoveryService.recoveryPlan(
+            preferredWeekdays: [1],
+            workouts: [],
+            now: try may(18),
+            calendar: try calendar(firstWeekday: 1)
+        ))
+    }
 }
