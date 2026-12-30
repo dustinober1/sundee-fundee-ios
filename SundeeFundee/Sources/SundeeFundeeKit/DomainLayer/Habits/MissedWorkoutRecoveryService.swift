@@ -34,6 +34,49 @@ public struct MissedWorkoutRecoveryPlan: Sendable, Equatable {
 ///
 /// Returns `nil` when no recovery is needed (no missed days).
 public enum MissedWorkoutRecoveryService {
+    /// Finds planned days earlier this week with no finished workout and
+    /// produces a recovery plan for them.
+    ///
+    /// Days are compared by their position in the user's own week (1 = the
+    /// week's first day), so "earlier this week" is right whether the week
+    /// starts on Sunday or Monday.
+    ///
+    /// - Parameter preferredWeekdays: `Calendar` weekday numbers (1 = Sunday,
+    ///   7 = Saturday), as saved in `WeeklyTrainingPlan`.
+    public static func recoveryPlan(
+        preferredWeekdays: [Int],
+        workouts: [Workout],
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> MissedWorkoutRecoveryPlan? {
+        func positionInWeek(_ weekday: Int) -> Int {
+            (weekday - calendar.firstWeekday + 7) % 7 + 1
+        }
+
+        let today = positionInWeek(calendar.component(.weekday, from: now))
+        let plannedDays = Set(preferredWeekdays.filter { (1...7).contains($0) }.map(positionInWeek))
+        let completedDays = Set(
+            WeeklyPlanService.completedWorkouts(in: workouts, weekContaining: now, calendar: calendar)
+                .compactMap(\.completedAt)
+                .map { positionInWeek(calendar.component(.weekday, from: $0)) }
+        )
+
+        return recoveryPlan(
+            weeklyPlan: plannedDays.sorted().map { day in
+                ScheduleReshuffler.PlannedSession(
+                    dayOfWeek: day,
+                    sessionName: "Workout",
+                    focus: "Strength",
+                    estimatedMinutes: 45,
+                    priority: .compound
+                )
+            },
+            completedDays: completedDays,
+            missedDays: plannedDays.filter { $0 < today && !completedDays.contains($0) },
+            currentDay: today
+        )
+    }
+
     /// Produces a recovery plan for missed workout sessions.
     ///
     /// - Parameters:
@@ -57,14 +100,9 @@ public enum MissedWorkoutRecoveryService {
             currentDay: currentDay
         )
 
-        let rescheduledCount = reshuffleResult.rescheduledSessions.filter { session in
-            missedDays.contains { missedDay in
-                weeklyPlan.contains {
-                    $0.dayOfWeek == missedDay && $0.sessionName == session.sessionName
-                }
-            }
-        }.count
         let droppedCount = reshuffleResult.droppedSessions.count
+        // Count only the missed sessions that moved, not ones already planned.
+        let rescheduledCount = weeklyPlan.filter { missedDays.contains($0.dayOfWeek) }.count - droppedCount
 
         let userSummary = buildUserSummary(
             rescheduledCount: rescheduledCount,
@@ -99,13 +137,14 @@ public enum MissedWorkoutRecoveryService {
 
         if droppedCount > 0 {
             let sessionWord = droppedCount == 1 ? "session" : "sessions"
-            parts.append("dropped \(droppedCount) conditioning \(sessionWord)")
+            parts.append("dropped \(droppedCount) \(sessionWord)")
         }
 
         if parts.isEmpty {
             return "You missed \(missedCount) \(missedCount == 1 ? "workout" : "workouts") but no changes were needed."
         }
 
-        return parts.joined(separator: ", ")
+        let summary = parts.joined(separator: ", ")
+        return summary.prefix(1).uppercased() + summary.dropFirst()
     }
 }
