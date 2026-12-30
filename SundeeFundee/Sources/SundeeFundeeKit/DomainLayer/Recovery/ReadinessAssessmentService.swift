@@ -19,7 +19,7 @@ public enum ReadinessAssessmentService {
         let signalState = ReadinessState.from(score: total)
         let painCap: ReadinessState = (context.pain?.intensity ?? 0) >= 7 ? .recover : .ready
         let confidence = confidence(for: context)
-        let confidenceAdjusted: ReadinessState = confidence == .low ? .maintain : signalState
+        let confidenceAdjusted = confidence == .low ? lowConfidenceState(signalState) : signalState
         let state = ReadinessState.stricter(confidenceAdjusted, painCap)
         let signals = signalAvailability(context)
         let reasons = reasonCodes(context)
@@ -29,6 +29,15 @@ public enum ReadinessAssessmentService {
                                    availableSignals: signals.available, missingSignals: signals.missing,
                                    staleSignals: signals.stale, positiveReasons: reasons.positive,
                                    cautionReasons: reasons.caution, modelVersion: modelVersion)
+    }
+
+    /// Thin data can advise recovery, but is not enough to clear someone to
+    /// push hard or to prescribe a full rest day.
+    private static func lowConfidenceState(_ state: ReadinessState) -> ReadinessState {
+        switch state {
+        case .ready, .maintain: .maintain
+        case .recover, .rest: .recover
+        }
     }
 
     private static func physiologicalScore(_ value: PhysiologicalReadinessSnapshot) -> Int? {
