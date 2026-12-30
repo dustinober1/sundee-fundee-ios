@@ -13,6 +13,14 @@ private enum ReadinessRoute: Identifiable {
     }
 }
 
+private enum TodayMoreAction {
+    case startWorkout
+    case quickWorkout
+    case coachPlan
+    case quickCheckIn
+    case podSetup
+}
+
 private let dashLogger = Logger(subsystem: "com.sundeefundee.app", category: "Dashboard")
 
 // MARK: - DashboardView
@@ -34,6 +42,11 @@ public struct DashboardView: View {
     @State private var showingAIWorkout = false
     @State private var previewWorkout: Workout?
     @State private var starterWorkout: Workout?
+    /// Workout to open once the sheet that requested it has finished dismissing.
+    @State private var pendingStarterWorkout: Workout?
+    /// Action chosen in "More Today", run once that sheet has finished dismissing
+    /// (SwiftUI drops a sheet presented while another is still on screen).
+    @State private var pendingMoreAction: TodayMoreAction?
     @State private var resumeWorkoutID: String?
     @State private var showingTodayWhy = false
     @State private var showingMoreToday = false
@@ -150,12 +163,9 @@ public struct DashboardView: View {
                 AIWorkoutView()
             }
             #endif
-            .sheet(item: $previewWorkout) { workout in
+            .sheet(item: $previewWorkout, onDismiss: presentPendingStarterWorkout) { workout in
                 WorkoutPreviewSheet(workout: workout) { workoutToStart in
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        starterWorkout = workoutToStart
-                    }
+                    pendingStarterWorkout = workoutToStart
                 }
             }
             .sheet(item: $starterWorkout) { workout in
@@ -171,24 +181,22 @@ public struct DashboardView: View {
                     cycleConfidence: cyclePhaseCache.confidence
                 )
             }
-            .sheet(isPresented: $showingMoreToday) {
+            .sheet(isPresented: $showingMoreToday, onDismiss: runPendingMoreAction) {
                 TodayMoreSheet(
                     sections: viewModel.todaySecondarySectionInput,
                     viewModel: viewModel,
-                    onStartWorkout: {
-                        Task { previewWorkout = await viewModel.buildStarterWorkout() }
-                    },
-                    onStartQuickWorkout: {
-                        Task { previewWorkout = await viewModel.buildQuickWorkout() }
-                    },
-                    onOpenCoachPlan: {
-                        showingAIWorkout = true
-                    },
-                    onOpenQuickCheckIn: {
-                        showingQuickCheckIn = true
-                    },
-                    onOpenLogMax: { viewModel.navigateToLogMax = true },
-                    onOpenPainLog: { viewModel.navigateToPainTracking = true }
+                    onStartWorkout: { chooseMoreAction(.startWorkout) },
+                    onStartQuickWorkout: { chooseMoreAction(.quickWorkout) },
+                    onOpenCoachPlan: { chooseMoreAction(.coachPlan) },
+                    onOpenQuickCheckIn: { chooseMoreAction(.quickCheckIn) },
+                    onOpenPodSetup: podViewModel.pod == nil ? { chooseMoreAction(.podSetup) } : nil
+                )
+            }
+            .sheet(isPresented: $podViewModel.showingCreateJoinSheet) {
+                CreateOrJoinPodSheet(
+                    viewModel: podViewModel,
+                    userID: podSetupSheetUserID,
+                    displayName: authViewModel.userName ?? "Lifter"
                 )
             }
             .sheet(isPresented: $showingQuickCheckIn) {
@@ -197,7 +205,7 @@ public struct DashboardView: View {
             .sheet(isPresented: $showingCycleEducation) {
                 CyclePhaseEducationView()
             }
-            .sheet(item: $readinessRoute) { route in
+            .sheet(item: $readinessRoute, onDismiss: presentPendingStarterWorkout) { route in
                 switch route {
                 case .details:
                     ReadinessDetailsSheet(
@@ -208,10 +216,10 @@ public struct DashboardView: View {
                         onRetry: { Task { await readinessViewModel.retry() } },
                         canRetry: readinessViewModel.canRetry,
                         onStartWorkout: {
-                            readinessRoute = nil
                             Task {
-                                try? await Task.sleep(for: .milliseconds(300))
-                                starterWorkout = await viewModel.buildStarterWorkout()
+                                // Build first, then dismiss: onDismiss opens the workout.
+                                pendingStarterWorkout = await viewModel.buildStarterWorkout()
+                                readinessRoute = nil
                             }
                         },
                         onShare: {
@@ -242,14 +250,7 @@ public struct DashboardView: View {
             .navigationDestination(isPresented: $viewModel.navigateToPainTracking) {
                 PainTrackingView()
             }
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK") { viewModel.errorMessage = nil }
-            } message: {
-                Text(viewModel.errorMessage ?? "")
-            }
+            .errorAlert("Today problem", message: $viewModel.errorMessage)
         }
         .id(navigationResetID)
         .onReceive(NotificationCenter.default.publisher(for: .deepLinkRouteOpened)) { notification in
@@ -324,14 +325,13 @@ public struct DashboardView: View {
     private var compactLayout: some View {
         VStack(spacing: AppTheme.Spacing.lg) {
             welcomeHeader
+            primaryActionSection
             coachNudgeBanner
             todayPresenceSection
-            primaryActionSection
-            cyclePhaseBanner
             readinessContent
+            cyclePhaseBanner
             statsSection
             accountabilityPodSection
-            quickActionsCard
             footerButtonsSection
         }
     }
@@ -351,10 +351,9 @@ public struct DashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .top)
 
                 VStack(spacing: AppTheme.Spacing.lg) {
-                    todayPresenceSection
                     primaryActionSection
+                    todayPresenceSection
                     accountabilityPodSection
-                    quickActionsCard
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
             }
@@ -362,12 +361,51 @@ public struct DashboardView: View {
         .frame(maxWidth: 1100)
     }
 
+    /// Opens a workout that a just-dismissed sheet asked for. Presenting from
+    /// `onDismiss` avoids the dropped-sheet race of a fixed delay.
+    private func presentPendingStarterWorkout() {
+        guard let workout = pendingStarterWorkout else { return }
+        pendingStarterWorkout = nil
+        starterWorkout = workout
+    }
+
+    /// Only shown once the user is in a pod. Setup lives in "More Today" so the
+    /// join pitch doesn't compete with the day's primary action.
+    @ViewBuilder
     private var accountabilityPodSection: some View {
-        AccountabilityPodCard(
-            viewModel: podViewModel,
-            userID: authViewModel.userID ?? AuthViewModel.guestUserID,
-            displayName: authViewModel.userName ?? "Lifter"
-        )
+        if podViewModel.pod != nil {
+            AccountabilityPodCard(
+                viewModel: podViewModel,
+                userID: authViewModel.userID ?? AuthViewModel.guestUserID,
+                displayName: authViewModel.userName ?? "Lifter"
+            )
+        }
+    }
+
+    private var podSetupSheetUserID: String {
+        authViewModel.userID ?? AuthViewModel.guestUserID
+    }
+
+    private func chooseMoreAction(_ action: TodayMoreAction) {
+        pendingMoreAction = action
+        showingMoreToday = false
+    }
+
+    private func runPendingMoreAction() {
+        guard let action = pendingMoreAction else { return }
+        pendingMoreAction = nil
+        switch action {
+        case .startWorkout:
+            Task { previewWorkout = await viewModel.buildStarterWorkout() }
+        case .quickWorkout:
+            Task { previewWorkout = await viewModel.buildQuickWorkout() }
+        case .coachPlan:
+            showingAIWorkout = true
+        case .quickCheckIn:
+            showingQuickCheckIn = true
+        case .podSetup:
+            podViewModel.showingCreateJoinSheet = true
+        }
     }
 
     private var todayPresenceSection: some View {
@@ -979,46 +1017,6 @@ public struct DashboardView: View {
 
     // MARK: - Quick Actions
 
-    private var quickActionsCard: some View {
-        ArtDecoCard {
-            VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
-                Text("Shortcuts")
-                    .font(AppTheme.Typography.headlineMedium)
-                    .foregroundColor(AppTheme.Text.primary)
-
-                LazyVGrid(columns: [
-                    GridItem(.flexible()),
-                    GridItem(.flexible()),
-                    GridItem(.flexible())
-                ], spacing: AppTheme.Spacing.sm) {
-                    NavigationLink(destination: MaxesListView()) {
-                        quickActionContent("Log Max", icon: "scalemass", isPrimary: true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Navigate to log a one-rep max")
-
-                    NavigationLink(destination: PainTrackingView()) {
-                        quickActionContent("Pain Log", icon: "bandage", isPrimary: false)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Navigate to pain tracking")
-
-                    NavigationLink(destination: BenchmarksListView()) {
-                        quickActionContent("Benchmarks", icon: "trophy", isPrimary: false)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Navigate to benchmarks")
-
-                    NavigationLink(destination: ChallengesView()) {
-                        quickActionContent("Challenges", icon: "flag.fill", isPrimary: false)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Navigate to challenges")
-                }
-            }
-        }
-    }
-
     @ViewBuilder
     private var weeklyPlanCard: some View {
         if let progress = viewModel.weeklyPlanProgress {
@@ -1167,21 +1165,6 @@ public struct DashboardView: View {
         }
         .padding(.vertical, AppTheme.Spacing.xs)
         .accessibilityElement(children: .combine)
-    }
-
-    private func quickActionContent(_ title: String, icon: String, isPrimary: Bool) -> some View {
-        VStack(spacing: AppTheme.Spacing.xs) {
-            Image(systemName: icon)
-                .font(.headline)
-
-            Text(title)
-                .font(AppTheme.Typography.labelMedium)
-        }
-        .foregroundColor(isPrimary ? AppTheme.Text.cream : AppTheme.Text.primary)
-        .frame(maxWidth: .infinity)
-        .padding(AppTheme.Spacing.md)
-        .background(isPrimary ? AppTheme.Background.navy : AppTheme.Background.cream.opacity(0.5))
-        .cornerRadius(AppTheme.CornerRadius.small)
     }
 
     // MARK: - Coaching Insights (Pro)

@@ -4,6 +4,7 @@ import SwiftUI
 public struct SkeletonCard: View {
     let height: CGFloat
     @State private var shimmerPhase: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(height: CGFloat = 80) {
         self.height = height
@@ -31,6 +32,8 @@ public struct SkeletonCard: View {
             )
             .shadow(color: Color.black.opacity(0.05), radius: 2, x: 0, y: 1)
             .onAppear {
+                // Reduce Motion: leave the shimmer parked off-card (a plain placeholder).
+                guard !reduceMotion else { return }
                 withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
                     shimmerPhase = 1.5
                 }

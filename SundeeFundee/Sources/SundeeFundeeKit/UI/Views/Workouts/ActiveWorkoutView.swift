@@ -60,6 +60,7 @@ public struct ActiveWorkoutView: View {
     @State private var showingTechniqueSheet = false
     @State private var undoBlockedReason: String?
     @State private var equipmentProfiles: [EquipmentProfile] = []
+    @ScaledMetric(relativeTo: .largeTitle) private var restTimerFontSize: CGFloat = 40
     @FocusState private var isWeightFocused: Bool
     @FocusState private var isRepsFocused: Bool
 
@@ -93,6 +94,15 @@ public struct ActiveWorkoutView: View {
             }
         }
         .artDecoBackground()
+        .scrollDismissesKeyboard(.interactively)
+        .keyboardDoneToolbar(
+            onPrevious: { isRepsFocused = true },
+            onNext: { isWeightFocused = true },
+            onDone: {
+                isWeightFocused = false
+                isRepsFocused = false
+            }
+        )
         .interactiveDismissDisabled(!viewModel.isComplete && viewModel.saveState == .saveFailed)
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
@@ -380,6 +390,7 @@ public struct ActiveWorkoutView: View {
                 if let notice = viewModel.autoregulationNotice {
                     HStack(spacing: AppTheme.Spacing.xs) {
                         Image(systemName: "sparkles")
+                            .accessibilityHidden(true)
                             .foregroundColor(AppTheme.Accent.gold)
                         Text(notice)
                             .font(AppTheme.Typography.labelSmall)
@@ -432,6 +443,7 @@ public struct ActiveWorkoutView: View {
                         if let notice = viewModel.autoregulationNotice {
                             HStack(spacing: AppTheme.Spacing.xs) {
                                 Image(systemName: "sparkles")
+                                    .accessibilityHidden(true)
                                     .foregroundColor(AppTheme.Accent.gold)
                                 Text(notice)
                                     .font(AppTheme.Typography.labelSmall)
@@ -742,6 +754,7 @@ public struct ActiveWorkoutView: View {
                     Text("·")
                     Text("Exercise \(viewModel.currentExerciseIndex + 1) of \(viewModel.workout.exercises.count)")
                     Image(systemName: "arrow.up.arrow.down")
+                        .accessibilityHidden(true)
                         .font(.system(size: 9, weight: .bold))
                 }
                 .font(AppTheme.Typography.labelSmall)
@@ -814,6 +827,7 @@ public struct ActiveWorkoutView: View {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
                 HStack(alignment: .top, spacing: AppTheme.Spacing.sm) {
                     Image(systemName: "figure.flexibility")
+                        .accessibilityHidden(true)
                         .font(.title3)
                         .foregroundColor(AppTheme.Accent.gold)
 
@@ -1014,6 +1028,7 @@ public struct ActiveWorkoutView: View {
             ForEach(items, id: \.self) { item in
                 HStack(alignment: .top, spacing: AppTheme.Spacing.sm) {
                     Image(systemName: "circle.fill")
+                        .accessibilityHidden(true)
                         .font(AppTheme.Typography.labelMedium)
                         .foregroundColor(AppTheme.Accent.gold)
                         .padding(.top, AppTheme.Spacing.xs)
@@ -1080,6 +1095,7 @@ public struct ActiveWorkoutView: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "circle.circle")
+                            .accessibilityHidden(true)
                         Text("Plates")
                     }
                     .font(AppTheme.Typography.labelSmall)
@@ -1093,6 +1109,7 @@ public struct ActiveWorkoutView: View {
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "flame")
+                                .accessibilityHidden(true)
                             Text("Warmup")
                         }
                         .font(AppTheme.Typography.labelSmall)
@@ -1214,7 +1231,9 @@ public struct ActiveWorkoutView: View {
 
             // Countdown
             Text(restTimerText)
-                .font(.system(size: 40, weight: .bold, design: .monospaced))
+                .font(.system(size: restTimerFontSize, weight: .bold, design: .monospaced))
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
                 .foregroundColor(AppTheme.Text.cream)
 
             // Next set info
@@ -1422,6 +1441,7 @@ public struct ActiveWorkoutView: View {
     private var stationTakenEmptyState: some View {
         VStack(spacing: AppTheme.Spacing.md) {
             Image(systemName: "figure.strengthtraining.traditional")
+                .accessibilityHidden(true)
                 .font(.title)
                 .foregroundColor(AppTheme.Text.secondary)
             Text("No station-safe swaps found")
@@ -1573,6 +1593,7 @@ public struct ActiveWorkoutView: View {
 
                 // Trophy icon
                 Image(systemName: "trophy.fill")
+                    .accessibilityHidden(true)
                     .font(.system(.largeTitle))
                     .foregroundColor(AppTheme.Accent.gold)
 
@@ -1682,6 +1703,7 @@ public struct ActiveWorkoutView: View {
         } else {
             HStack(spacing: AppTheme.Spacing.xs) {
                 Image(systemName: status.systemImage)
+                    .accessibilityHidden(true)
                     .font(AppTheme.Typography.labelMedium)
                     .foregroundColor(syncStatusColor(for: status.kind))
 
@@ -1711,6 +1733,7 @@ public struct ActiveWorkoutView: View {
         ArtDecoCard {
             HStack(spacing: AppTheme.Spacing.md) {
                 Image(systemName: "star.fill")
+                    .accessibilityHidden(true)
                     .font(.title3)
                     .foregroundColor(AppTheme.Accent.gold)
 

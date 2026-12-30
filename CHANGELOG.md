@@ -49,9 +49,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Return-to-lifting load guidance now recognizes non-injury returns alongside
   pain and injury. Where both apply the more cautious limit is used, and a
   ramp already in progress is never reset by starting a return.
+- Today now opens with the day's primary action right under the greeting. The
+  Shortcuts card moved into More Today (as an Explore section with Log a Max,
+  Pain Log, Benchmarks, and Challenges), and the accountability pod card only
+  appears once you've joined a pod; creating or joining one is in More Today.
+- Actions chosen in More Today (start a workout, quick check-in, coach plan)
+  now open reliably after the sheet closes.
+- Error alerts now say what went wrong (for example "Insights unavailable")
+  instead of a generic "Error", and Insights offers Try Again.
+- Deleting a workout from history or a one-rep max now asks for confirmation.
+- Number-pad fields (weight, reps, maxes, challenge targets) now have a Done
+  button, and the active workout adds next/previous buttons between reps and
+  weight and lets you drag the keyboard away.
+
+- The skeleton loading shimmer and the Shark Week banner pulse now stop when
+  Reduce Motion is on.
+- VoiceOver no longer reads decorative icons in the active workout and cycle
+  settings, and cycle-phase cards announce expanded or collapsed.
+- The rest timer text now scales with Dynamic Type.
 
 ### Fixed
 
+- Benchmark results can now be deleted. Each result in a benchmark's history
+  has a menu with Delete Result (with confirmation), so a mistyped score no
+  longer sticks. Benchmark save and load problems now show an alert instead of
+  failing silently.
 - The Today screen's "Start This Workout" button now opens the actual next
   session in your active program instead of a placeholder screen, and shows
   the real next incomplete session instead of a static day count.

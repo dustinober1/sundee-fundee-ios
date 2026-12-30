@@ -86,14 +86,7 @@ public struct ProgramsListView: View {
                 }
             }
             #endif
-            .alert("Error", isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
-            )) {
-                Button("OK") { viewModel.errorMessage = nil }
-            } message: {
-                Text(viewModel.errorMessage ?? "")
-            }
+            .errorAlert("Programs problem", message: $viewModel.errorMessage)
         }
     }
 
@@ -628,14 +621,7 @@ struct ProgramDetailView: View {
         .onReceive(NotificationCenter.default.publisher(for: .workoutCompleted)) { _ in
             Task { await viewModel.loadSessionProgress() }
         }
-        .alert("Error", isPresented: Binding(
-            get: { viewModel.errorMessage != nil },
-            set: { if !$0 { viewModel.errorMessage = nil } }
-        )) {
-            Button("OK") { viewModel.errorMessage = nil }
-        } message: {
-            Text(viewModel.errorMessage ?? "")
-        }
+        .errorAlert("Programs problem", message: $viewModel.errorMessage)
         #if os(iOS)
         .sheet(isPresented: Binding(
             get: { printablePDFURLToPresent != nil },

@@ -251,15 +251,22 @@ public class BenchmarkDetailViewModel: ObservableObject {
         }
     }
 
-    /// Delete a result
-    public func deleteResult(resultId: String) async {
-        isLoading = true
-
-        // For now, just reload the results (the result will be filtered out)
-        // In a full implementation, we'd need to track CKRecord.ID
-        await loadPreviousResults(benchmarkId: benchmark?.id ?? "")
-
-        isLoading = false
+    /// Deletes a logged result (e.g. a mistyped score).
+    ///
+    /// The record name equals `BenchmarkResult.id`, so it can be deleted by id.
+    /// On success the row is removed locally rather than re-fetched, because a
+    /// CloudKit query right after a delete can still return the old record.
+    /// - Returns: `true` if the result was deleted.
+    @discardableResult
+    public func deleteResult(resultId: String) async -> Bool {
+        do {
+            try await dataClient.delete(recordType: "BenchmarkResult", id: resultId)
+            previousResults.removeAll { $0.id == resultId }
+            return true
+        } catch {
+            errorMessage = "We couldn't delete that result. Check your connection and try again."
+            return false
+        }
     }
 
     /// Format score for display

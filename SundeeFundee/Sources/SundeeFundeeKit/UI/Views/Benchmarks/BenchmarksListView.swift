@@ -258,6 +258,8 @@ public struct BenchmarkDetailView: View {
     let benchmarkId: String
     @StateObject private var viewModel = BenchmarkDetailViewModel()
     @Environment(\.dismiss) private var dismiss
+    /// Result the user chose to delete, held until they confirm.
+    @State private var resultPendingDeletion: BenchmarkResult?
 
     public init(benchmarkId: String) {
         self.benchmarkId = benchmarkId
@@ -290,6 +292,24 @@ public struct BenchmarkDetailView: View {
             }
             .task {
                 await viewModel.loadBenchmark(id: benchmarkId)
+            }
+            .errorAlert("Benchmark problem", message: $viewModel.errorMessage)
+            .confirmationDialog(
+                "Delete this result?",
+                isPresented: Binding(
+                    get: { resultPendingDeletion != nil },
+                    set: { if !$0 { resultPendingDeletion = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: resultPendingDeletion
+            ) { result in
+                Button("Delete Result", role: .destructive) {
+                    resultPendingDeletion = nil
+                    Task { await viewModel.deleteResult(resultId: result.id) }
+                }
+                Button("Cancel", role: .cancel) { resultPendingDeletion = nil }
+            } message: { result in
+                Text("\(viewModel.formatScore(score: result.score)) on \(result.date.formatted(date: .abbreviated, time: .omitted)) will be removed from your history. This can't be undone.")
             }
             .sheet(isPresented: $viewModel.showingScoreEntry) {
                 if let benchmark = viewModel.benchmark {
@@ -440,7 +460,9 @@ public struct BenchmarkDetailView: View {
                 .foregroundColor(AppTheme.Text.primary)
 
             ForEach(viewModel.previousResults) { result in
-                ResultRow(result: result, formatScore: viewModel.formatScore)
+                ResultRow(result: result, formatScore: viewModel.formatScore) {
+                    resultPendingDeletion = result
+                }
             }
         }
     }
@@ -459,6 +481,8 @@ public struct BenchmarkDetailView: View {
 struct ResultRow: View {
     let result: BenchmarkResult
     let formatScore: (Double) -> String
+    /// When set, the row shows a menu with a destructive "Delete Result" action.
+    var onDelete: (() -> Void)?
 
     var body: some View {
         ArtDecoCard {
@@ -479,6 +503,21 @@ struct ResultRow: View {
                     Text(cyclePhaseEmoji(phase))
                         .font(.headline)
                 }
+
+                #if !os(watchOS)
+                if let onDelete {
+                    Menu {
+                        Button("Delete Result", systemImage: "trash", role: .destructive, action: onDelete)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title3)
+                            .foregroundColor(AppTheme.Text.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Result options")
+                }
+                #endif
             }
         }
     }

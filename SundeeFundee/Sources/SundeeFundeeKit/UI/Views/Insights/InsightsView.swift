@@ -85,13 +85,8 @@ public struct InsightsView: View {
         .refreshable {
             await viewModel.loadInsights()
         }
-        .alert("Error", isPresented: Binding(
-            get: { viewModel.errorMessage != nil },
-            set: { if !$0 { viewModel.errorMessage = nil } }
-        )) {
-            Button("OK") { viewModel.errorMessage = nil }
-        } message: {
-            Text(viewModel.errorMessage ?? "")
+        .errorAlert("Insights unavailable", message: $viewModel.errorMessage) {
+            Task { await viewModel.loadInsights() }
         }
     }
 
