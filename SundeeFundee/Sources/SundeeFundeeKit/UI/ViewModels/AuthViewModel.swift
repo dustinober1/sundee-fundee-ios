@@ -174,7 +174,7 @@ public enum AccountDeletionNotice: Sendable, Equatable {
         case .completedRemoveAppleAccess:
             "Your account and app data were deleted. To remove Sundee Fundee from your Apple Account too, "
                 + "open Settings, tap your name, then Sign in with Apple. "
-                + "Choose Sundee Fundee and stop using it."
+                + "Choose Sundee Fundee, then tap Delete."
         }
     }
 }
