@@ -212,6 +212,7 @@ public class AuthViewModel: ObservableObject {
     private let presenceCleanup: @Sendable (String) async throws -> Void
     private let localFreeze: @Sendable (String) async throws -> Void
     private let localReopen: @Sendable (String) async throws -> Void
+    private let legacyPresenceMigration: @Sendable (String) async throws -> Void
 
     // MARK: - Initialization
 
@@ -250,6 +251,13 @@ public class AuthViewModel: ObservableObject {
             localReopen: { ownerID in
                 try await Self.defaultLocalReopen(ownerID: ownerID)
             },
+            legacyPresenceMigration: { ownerID in
+                try await Self.migrateLegacyPresenceIfNeeded(
+                    to: PresenceLocalStore(ownerID: ownerID),
+                    ownerID: ownerID,
+                    storageRoot: migrationStorageRoot
+                )
+            },
             restoreSessionOnInit: true
         )
     }
@@ -268,6 +276,7 @@ public class AuthViewModel: ObservableObject {
         presenceCleanup: @escaping @Sendable (String) async throws -> Void,
         localFreeze: @escaping @Sendable (String) async throws -> Void = { _ in },
         localReopen: @escaping @Sendable (String) async throws -> Void = { _ in },
+        legacyPresenceMigration: @escaping @Sendable (String) async throws -> Void = { _ in },
         restoreSessionOnInit: Bool
     ) {
         self.authClient = authClient
@@ -281,6 +290,7 @@ public class AuthViewModel: ObservableObject {
         self.presenceCleanup = presenceCleanup
         self.localFreeze = localFreeze
         self.localReopen = localReopen
+        self.legacyPresenceMigration = legacyPresenceMigration
 
         if restoreSessionOnInit {
             Task { [weak self] in
@@ -686,11 +696,7 @@ public class AuthViewModel: ObservableObject {
                     client: localClientFactory(),
                     ownerID: Self.guestUserID
                 )
-                let store = PresenceLocalStore(ownerID: Self.guestUserID)
-                try? await Self.migrateLegacyPresenceIfNeeded(
-                    to: store,
-                    ownerID: Self.guestUserID
-                )
+                try? await legacyPresenceMigration(Self.guestUserID)
                 isAuthenticated = true
                 needsOnboarding = sessionStore.read(key: "onboarding_complete") == nil
                 needsFeatureTour = !needsOnboarding && sessionStore.read(key: "feature_tour_complete") == nil
@@ -725,6 +731,8 @@ public class AuthViewModel: ObservableObject {
             isAuthenticated = true
             needsOnboarding = sessionStore.read(key: "onboarding_complete") == nil
             needsFeatureTour = !needsOnboarding && sessionStore.read(key: "feature_tour_complete") == nil
+        } else {
+            clearOrphanedProfileCache()
         }
     }
 
@@ -1108,6 +1116,16 @@ public class AuthViewModel: ObservableObject {
             ?? sessionStore.read(key: KeychainHelper.userIDKey)
     }
 
+    /// A prior sign-out may have deleted the subject before interruption left
+    /// cached profile fields behind. With no stored subject they cannot be
+    /// restored, so remove them best-effort rather than retaining stale PII.
+    private func clearOrphanedProfileCache() {
+        for key in [Self.profileOwnerKey, KeychainHelper.userEmailKey, KeychainHelper.userNameKey]
+            where sessionStore.read(key: key) != nil {
+            _ = sessionStore.delete(key: key)
+        }
+    }
+
     private func persistProfile(ownerID: String, email: String?, name: String?) throws {
         // Keychain fields are not a transaction. Invalidate the binding first,
         // then bind only a fully written profile. Interruption/failure must not
@@ -1398,7 +1416,7 @@ public class AuthViewModel: ObservableObject {
         )
     }
 
-    private nonisolated static func migrateLegacyPresenceIfNeeded(
+    nonisolated static func migrateLegacyPresenceIfNeeded(
         to store: PresenceLocalStore,
         ownerID: String,
         storageRoot: URL? = nil
