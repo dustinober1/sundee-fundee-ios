@@ -160,6 +160,25 @@ private enum AuthLifecycleError: Error {
     case credentialsCouldNotBeCleared
 }
 
+/// What to tell the user once their account and data are gone.
+public enum AccountDeletionNotice: Sendable, Equatable {
+    case completed
+    /// Apple still lists the app under Sign in with Apple. Only the user can
+    /// remove it, because revocation needs a server-held signing key.
+    case completedRemoveAppleAccess
+
+    public var message: String {
+        switch self {
+        case .completed:
+            "Your account and app data were deleted."
+        case .completedRemoveAppleAccess:
+            "Your account and app data were deleted. To remove Sundee Fundee from your Apple Account too, "
+                + "open Settings, tap your name, then Sign in with Apple. "
+                + "Choose Sundee Fundee and stop using it."
+        }
+    }
+}
+
 typealias GuestMigrationOperation = @Sendable (
     _ source: any DataClientProtocol,
     _ destination: any DataClientProtocol,
@@ -187,6 +206,7 @@ public class AuthViewModel: ObservableObject {
     @Published public var needsOnboarding: Bool = false
     @Published public var needsFeatureTour: Bool = false
     @Published public var isGuest: Bool = false
+    @Published public private(set) var accountDeletionNotice: AccountDeletionNotice?
     @Published public private(set) var guestMigrationResult: GuestMigrationResult?
     @Published public private(set) var guestMigrationStage: GuestMigrationStage?
     @Published public private(set) var guestMigrationFailure: GuestMigrationFailure?
@@ -306,6 +326,7 @@ public class AuthViewModel: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        accountDeletionNotice = nil
         defer { isLoading = false }
 
         if sessionStore.read(key: Self.pendingAccountDeletionKey) != nil {
@@ -434,6 +455,7 @@ public class AuthViewModel: ObservableObject {
             errorMessage = "Finish the pending account deletion before starting a guest session."
             return
         }
+        accountDeletionNotice = nil
         SharedSnapshotStore.beginAccountSession()
         let localClient: any DataClientProtocol
         if let newGuestClientFactory {
@@ -546,7 +568,9 @@ public class AuthViewModel: ObservableObject {
     /// Deletes the user's account and all associated data.
     ///
     /// This is a destructive operation that cannot be undone.
-    /// Required for App Store compliance.
+    /// Required for App Store compliance. Apple authorization is revoked when
+    /// possible; otherwise deletion still completes and the user is told how to
+    /// remove it themselves, as Apple's TN3194 describes.
     public func deleteAccount() async {
         guard !isLoading else { return }
         isLoading = true
@@ -561,23 +585,52 @@ public class AuthViewModel: ObservableObject {
         }
 
         do {
+            let notice: AccountDeletionNotice
             if let pendingMigration = loadPendingGuestMigration() {
-                try await deletePendingGuestConversion(pendingMigration)
+                notice = try await deletePendingGuestConversion(pendingMigration)
             } else {
-                try await deleteCurrentAccount()
+                notice = try await deleteCurrentAccount()
             }
-
-            try await resetState(clearLifecycleMarkers: true)
-        } catch AppleRevocationError.trustedServiceRequired {
-            errorMessage = "Your app data was deleted, but Apple authorization still needs to be removed. "
-                + "Remove Sundee Fundee under Sign in with Apple in your Apple Account settings, "
-                + "then retry Delete Account here."
+            await finishDeletion(notice)
         } catch {
             self.errorMessage = "We couldn't delete your account. Check your connection and try again."
         }
     }
 
     // MARK: - Private Methods
+
+    /// Signs out once account data is verifiably gone. If credential cleanup
+    /// fails, the persisted marker lets the next launch finish it.
+    private func finishDeletion(_ notice: AccountDeletionNotice) async {
+        do {
+            try await resetState(clearLifecycleMarkers: true)
+            accountDeletionNotice = notice
+        } catch {
+            authLogger.error("Deletion sign-out failed: \(String(describing: error))")
+            errorMessage = "Your app data was deleted, but we couldn't finish signing you out. "
+                + "Close and reopen the app to finish."
+        }
+    }
+
+    private func revokeAppleAccess(
+        _ authorization: AppleAuthResult
+    ) async -> AccountDeletionNotice {
+        do {
+            try await authClient.revokeToken(authorizationCode: authorization.authorizationCode)
+            return .completed
+        } catch {
+            authLogger.info("Apple access was not revoked; showing manual removal steps")
+            return .completedRemoveAppleAccess
+        }
+    }
+
+    /// Only an explicit revoked or not-found state proves access is gone.
+    private func appleAccessNotice(forUserID userID: String) async -> AccountDeletionNotice {
+        switch try? await authClient.getCredentialState(forUserID: userID) {
+        case .revoked, .notFound: .completed
+        default: .completedRemoveAppleAccess
+        }
+    }
 
     /// Resets the authentication state and clears stored credentials
     ///
@@ -667,6 +720,10 @@ public class AuthViewModel: ObservableObject {
                     try await localFreeze(pendingMigration.destinationUserID)
                 } catch {
                     errorMessage = "Local deletion recovery couldn't be locked. Retry Delete Account before logging more workouts."
+                    return
+                }
+                if pendingMigration.phase == .dataDeleted {
+                    await finishDeletion(appleAccessNotice(forUserID: pendingMigration.destinationUserID))
                     return
                 }
                 errorMessage = "Account deletion is waiting to finish. "
@@ -805,6 +862,12 @@ public class AuthViewModel: ObservableObject {
             errorMessage = "Local deletion recovery couldn't be locked. Retry Delete Account before logging more workouts."
             return
         }
+        if marker.phase == .dataDeleted {
+            await finishDeletion(
+                marker.isGuest ? .completed : appleAccessNotice(forUserID: marker.ownerID)
+            )
+            return
+        }
         errorMessage = "Account deletion is waiting to finish. "
             + "Retry Delete Account from Settings."
     }
@@ -843,7 +906,7 @@ public class AuthViewModel: ObservableObject {
         needsOnboarding = false
     }
 
-    private func deleteCurrentAccount() async throws {
+    private func deleteCurrentAccount() async throws -> AccountDeletionNotice {
         let initialSession = sessionManager.session
         let marker = loadPendingAccountDeletion() ?? PendingAccountDeletion(
             ownerID: userID ?? initialSession.ownerID,
@@ -864,19 +927,12 @@ public class AuthViewModel: ObservableObject {
         await freezeClientForDeletion(accountSession.client, ownerID: marker.ownerID)
         try await localFreeze(marker.ownerID)
 
-        let existingCredentialState: AppleCredentialState?
-        if marker.phase == .dataDeleted, !marker.isGuest {
-            existingCredentialState = try? await authClient.getCredentialState(
-                forUserID: marker.ownerID
-            )
-        } else {
-            existingCredentialState = nil
+        if marker.phase == .dataDeleted {
+            return marker.isGuest ? .completed : await appleAccessNotice(forUserID: marker.ownerID)
         }
-        let alreadyRevoked = existingCredentialState == .revoked
-            || existingCredentialState == .notFound
 
         var authorization: AppleAuthResult?
-        if !marker.isGuest, !alreadyRevoked {
+        if !marker.isGuest {
             let result = try await authClient.signIn(scopes: [])
             guard result.userID == marker.ownerID else {
                 throw AuthLifecycleError.pendingAccountDidNotMatch
@@ -884,33 +940,26 @@ public class AuthViewModel: ObservableObject {
             authorization = result
         }
 
-        if marker.phase != .dataDeleted {
-            let cleanup = presenceCleanup
-            let freeze = localFreeze
-            try await AccountDeletionCoordinator(
-                ownerID: marker.ownerID,
-                accountClient: accountSession.client,
-                publicClient: publicClientFactory(),
-                includePublicRecords: !marker.isGuest,
-                clearLocalState: {
-                    try await cleanup(marker.ownerID)
-                },
-                freezeLocalState: {
-                    try await freeze(marker.ownerID)
-                }
-            ).deleteData()
-            try savePendingAccountDeletion(
-                marker.transitioning(to: .dataDeleted)
-            )
-        }
+        let cleanup = presenceCleanup
+        let freeze = localFreeze
+        try await AccountDeletionCoordinator(
+            ownerID: marker.ownerID,
+            accountClient: accountSession.client,
+            publicClient: publicClientFactory(),
+            includePublicRecords: !marker.isGuest,
+            clearLocalState: {
+                try await cleanup(marker.ownerID)
+            },
+            freezeLocalState: {
+                try await freeze(marker.ownerID)
+            }
+        ).deleteData()
+        try savePendingAccountDeletion(
+            marker.transitioning(to: .dataDeleted)
+        )
 
-        if let authorization {
-            try await authClient.revokeToken(
-                authorizationCode: authorization.authorizationCode
-            )
-        } else if !marker.isGuest, !alreadyRevoked {
-            throw AuthLifecycleError.pendingAccountDidNotMatch
-        }
+        guard let authorization else { return .completed }
+        return await revokeAppleAccess(authorization)
     }
 
     private func freezeClientForDeletion(
@@ -985,16 +1034,9 @@ public class AuthViewModel: ObservableObject {
 
     private func deletePendingGuestConversion(
         _ marker: PendingGuestMigration
-    ) async throws {
+    ) async throws -> AccountDeletionNotice {
         if marker.phase == .dataDeleted {
-            let state = try await authClient.getCredentialState(forUserID: marker.destinationUserID)
-            if state == .revoked || state == .notFound { return }
-            let authorization = try await authClient.signIn(scopes: [])
-            guard authorization.userID == marker.destinationUserID else {
-                throw AuthLifecycleError.pendingAccountDidNotMatch
-            }
-            try await authClient.revokeToken(authorizationCode: authorization.authorizationCode)
-            return
+            return await appleAccessNotice(forUserID: marker.destinationUserID)
         }
         let deletingMarker = marker.transitioning(to: .deleting)
         try savePendingGuestMigration(deletingMarker)
@@ -1049,9 +1091,7 @@ public class AuthViewModel: ObservableObject {
         ).deleteData()
 
         try savePendingGuestMigration(deletingMarker.transitioning(to: .dataDeleted))
-        try await authClient.revokeToken(
-            authorizationCode: result.authorizationCode
-        )
+        return await revokeAppleAccess(result)
     }
 
     private func keepGuestSession(
