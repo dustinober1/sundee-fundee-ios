@@ -1045,52 +1045,6 @@ public struct DashboardView: View {
         return symbols[weekday - 1]
     }
 
-    // MARK: - Missed Workout Recovery Card
-
-    private func missedWorkoutRecoveryCard(_ plan: MissedWorkoutRecoveryPlan) -> some View {
-        ArtDecoCard {
-            VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
-                HStack(spacing: AppTheme.Spacing.md) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.title3)
-                        .foregroundColor(AppTheme.Accent.orange)
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
-                        Text("You missed workouts this week")
-                            .font(AppTheme.Typography.headlineMedium)
-                            .foregroundColor(AppTheme.Text.primary)
-
-                        Text(plan.userSummary)
-                            .font(AppTheme.Typography.bodySmall)
-                            .foregroundColor(AppTheme.Text.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer()
-                }
-
-                HStack {
-                    Button {
-                        Task { await viewModel.applyMissedWorkoutRecovery() }
-                    } label: {
-                        Label(plan.actionTitle, systemImage: "arrow.triangle.2.circlepath")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .artDecoButton(style: .accent)
-
-                    Button {
-                        viewModel.missedWorkoutRecoveryPlan = nil
-                    } label: {
-                        Label("Keep Original", systemImage: "xmark")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .artDecoButton(style: .secondary)
-                }
-            }
-        }
-    }
-
     private var firstWeekChecklistCard: some View {
         ArtDecoCard {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
