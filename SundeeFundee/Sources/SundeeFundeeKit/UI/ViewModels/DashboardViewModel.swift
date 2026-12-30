@@ -509,43 +509,9 @@ public class DashboardViewModel: ObservableObject {
             )
             weeklyStreak = StreakService.calculate(workouts: workouts, targetPerWeek: plan.targetWorkoutCount)
 
-            // Compute missed-workout recovery plan
-            let calendar = Calendar.current
-            let now = Date()
-            let currentDay = calendar.component(.weekday, from: now)
-            // Convert to Monday=1 convention used by ScheduleReshuffler
-            let reshufflerDay = ((currentDay + 5) % 7) + 1
-
-            let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? calendar.startOfDay(for: now)
-            let completedWorkoutDays = Set(
-                workouts
-                    .compactMap { $0.completedAt }
-                    .filter { $0 >= weekStart }
-                    .map { weekday in
-                        let weekday = calendar.component(.weekday, from: weekday)
-                        return ((weekday + 5) % 7) + 1
-                    }
-            )
-
-            let missedDays = Set(plan.preferredWeekdays.filter { day in
-                day < reshufflerDay && !completedWorkoutDays.contains(day)
-            })
-
-            let plannedSessions = plan.preferredWeekdays.map { day in
-                ScheduleReshuffler.PlannedSession(
-                    dayOfWeek: day,
-                    sessionName: "Workout",
-                    focus: "Strength",
-                    estimatedMinutes: 45,
-                    priority: .compound
-                )
-            }
-
             missedWorkoutRecoveryPlan = MissedWorkoutRecoveryService.recoveryPlan(
-                weeklyPlan: plannedSessions,
-                completedDays: completedWorkoutDays,
-                missedDays: missedDays,
-                currentDay: reshufflerDay
+                preferredWeekdays: plan.preferredWeekdays,
+                workouts: workouts
             )
         }
     }
