@@ -9,10 +9,9 @@ import Testing
 @MainActor
 struct AuthViewModelTests {
     @Test("restored deletion keeps real sidecars fenced after canceled or failed reauthorization",
-          arguments: ["deletingData", "dataDeleted"],
-          [AuthError.cancelled, .authorizationFailed(underlying: nil)])
+          arguments: [AuthError.cancelled, .authorizationFailed(underlying: nil)])
     func restoredDeletionReauthorizationKeepsSidecarsFrozen(
-        _ phase: String, _ authorizationError: AuthError
+        _ authorizationError: AuthError
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let owner = "deletion-sidecars-\(UUID().uuidString)"
@@ -40,7 +39,7 @@ struct AuthViewModelTests {
         let store = TestAuthSessionStore()
         store.save(key: KeychainHelper.userIDKey, value: owner)
         let intent = """
-            {"ownerID":"\(owner)","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"\(phase)"}
+            {"ownerID":"\(owner)","isGuest":false,"dateCreated":"2026-11-14T00:00:00Z","phase":"deletingData"}
             """
         store.save(key: AuthViewModel.pendingAccountDeletionKey, value: intent)
         let nativeState = try #require(ASAuthorizationAppleIDProvider.CredentialState(rawValue: 999))
@@ -110,8 +109,8 @@ struct AuthViewModelTests {
         #expect(await auth.revokeCount == 0)
     }
 
-    @Test("unsupported native credential state cannot complete restored deletion")
-    func unsupportedNativeStateRetainsDeletionIntent() async throws {
+    @Test("unsupported native credential state is not reported as Apple access removed")
+    func unsupportedNativeStateKeepsManualRemovalNotice() async throws {
         let store = TestAuthSessionStore()
         store.save(key: KeychainHelper.userIDKey, value: "account-a")
         let intent = """
@@ -133,12 +132,11 @@ struct AuthViewModelTests {
             authClient: auth, sessionStore: store, sessionManager: manager,
             source: source, destination: LifecycleDestinationClient(markerProbe: { true }))
         await viewModel.restoreSession()
-        await viewModel.deleteAccount()
-        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == intent)
-        #expect(store.read(key: KeychainHelper.userIDKey) == "account-a")
-        #expect(viewModel.isAuthenticated)
-        #expect(viewModel.errorMessage != nil)
-        #expect(await auth.signInCount == 1)
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(store.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(!viewModel.isAuthenticated)
+        #expect(viewModel.accountDeletionNotice == .completedRemoveAppleAccess)
+        #expect(await auth.signInCount == 0)
         #expect(await auth.revokeCount == 0)
     }
 
@@ -278,7 +276,7 @@ struct AuthViewModelTests {
         #expect(store.read(key: AuthViewModel.pendingGuestMigrationKey) == nil)
     }
 
-    @Test("data-deleted intent requires revocation proof, not transferred or unavailable state",
+    @Test("relaunch finishes a data-deleted intent and reports Apple access honestly",
           arguments: [AppleCredentialState.transferred, .authorized, .revoked, .notFound])
     func deletionCredentialStateEvidence(_ state: AppleCredentialState) async throws {
         let store = TestAuthSessionStore()
@@ -295,15 +293,18 @@ struct AuthViewModelTests {
         let viewModel = makeViewModel(authClient: auth, sessionStore: store,
                                       sessionManager: manager, source: source, destination: destination)
         await viewModel.restoreSession()
-        await viewModel.deleteAccount()
         let provedRevoked = state == .revoked || state == .notFound
-        #expect((store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil) == provedRevoked)
-        #expect(await auth.signInCount == (provedRevoked ? 0 : 1))
-        #expect(await auth.revokeCount == (provedRevoked ? 0 : 1))
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(store.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(!viewModel.isAuthenticated)
+        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.accountDeletionNotice
+            == (provedRevoked ? .completed : .completedRemoveAppleAccess))
+        #expect(await auth.signInCount == 0)
     }
 
-    @Test("unavailable deletion credential lookup cannot remove intent")
-    func unavailableDeletionCredentialStateRetainsIntent() async throws {
+    @Test("unavailable credential lookup finishes deletion with manual removal steps")
+    func unavailableDeletionCredentialStateFinishes() async throws {
         let store = TestAuthSessionStore()
         store.save(key: AuthViewModel.pendingAccountDeletionKey, value:
             """
@@ -317,9 +318,67 @@ struct AuthViewModelTests {
                                       sessionManager: manager, source: source,
                                       destination: LifecycleDestinationClient(markerProbe: { true }))
         await viewModel.restoreSession()
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(!viewModel.isAuthenticated)
+        #expect(viewModel.accountDeletionNotice == .completedRemoveAppleAccess)
+        #expect(await auth.signInCount == 0)
+    }
+
+    @Test("account deletion finishes when Apple access cannot be revoked")
+    func accountDeletionFinishesWithoutRevocation() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let account = LifecycleDestinationClient(markerProbe: { true })
+        try await account.save(makeWorkout(), recordType: "Workout")
+        let manager = TestAuthDataSessionManager(ownerID: "account-a", client: account)
+        let auth = TestAppleAuthClient(result: makeAuthResult(), failRevocation: true)
+        let viewModel = makeViewModel(authClient: auth, sessionStore: store,
+                                      sessionManager: manager, source: MockCloudKitClient(),
+                                      destination: account)
+        await viewModel.restoreSession()
         await viewModel.deleteAccount()
+
+        #expect(account.recordCount(for: "Workout") == 0)
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(store.read(key: KeychainHelper.userIDKey) == nil)
+        #expect(!viewModel.isAuthenticated)
+        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.accountDeletionNotice == .completedRemoveAppleAccess)
+
+        // Apple still reports the credential as authorized. Signing in again
+        // must start a fresh session, not resume the deletion.
+        await viewModel.signInWithApple()
+        #expect(viewModel.isAuthenticated)
+        #expect(viewModel.accountDeletionNotice == nil)
+        #expect(account.recordCount(for: "Workout") == 0)
+    }
+
+    @Test("credential cleanup failure after data deletion finishes on relaunch")
+    func credentialCleanupFailureFinishesOnRelaunch() async throws {
+        let store = TestAuthSessionStore()
+        store.save(key: KeychainHelper.userIDKey, value: "account-a")
+        let account = LifecycleDestinationClient(markerProbe: { true })
+        let auth = TestAppleAuthClient(result: makeAuthResult(), failRevocation: true)
+        func launch() -> AuthViewModel {
+            makeViewModel(authClient: auth, sessionStore: store,
+                          sessionManager: TestAuthDataSessionManager(ownerID: "account-a", client: account),
+                          source: MockCloudKitClient(), destination: account)
+        }
+        let first = launch()
+        await first.restoreSession()
+        store.failedDeleteKey = KeychainHelper.userIDKey
+        await first.deleteAccount()
+        #expect(first.isAuthenticated)
+        #expect(first.accountDeletionNotice == nil)
+        #expect(first.errorMessage?.contains("data was deleted") == true)
         #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) != nil)
-        #expect(viewModel.errorMessage != nil)
+
+        store.failedDeleteKey = nil
+        let relaunched = launch()
+        await relaunched.restoreSession()
+        #expect(!relaunched.isAuthenticated)
+        #expect(store.read(key: AuthViewModel.pendingAccountDeletionKey) == nil)
+        #expect(relaunched.accountDeletionNotice == .completedRemoveAppleAccess)
         #expect(await auth.signInCount == 1)
     }
 
@@ -1589,8 +1648,8 @@ struct AuthViewModelTests {
         #expect(pendingPhase(in: sessionStore) == "deleting")
     }
 
-    @Test("pending marker survives Apple revocation failure")
-    func pendingConversionDeletionRetainsMarkerWhenRevocationFails() async throws {
+    @Test("pending conversion deletion finishes when Apple access cannot be revoked")
+    func pendingConversionDeletionFinishesWithoutRevocation() async throws {
         let sessionStore = TestAuthSessionStore()
         let source = MockCloudKitClient()
         let destination = LifecycleDestinationClient(
@@ -1623,10 +1682,10 @@ struct AuthViewModelTests {
         let revokeCount = await authClient.revokeCount
         #expect(destination.recordCount(for: "UserData") == 0)
         #expect(revokeCount == 1)
-        #expect(sessionStore.read(key: AuthViewModel.pendingGuestMigrationKey) != nil)
-        #expect(pendingPhase(in: sessionStore) == "dataDeleted")
-        #expect(viewModel.isAuthenticated)
-        #expect(viewModel.errorMessage != nil)
+        #expect(sessionStore.read(key: AuthViewModel.pendingGuestMigrationKey) == nil)
+        #expect(!viewModel.isAuthenticated)
+        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.accountDeletionNotice == .completedRemoveAppleAccess)
     }
 
     @Test(
