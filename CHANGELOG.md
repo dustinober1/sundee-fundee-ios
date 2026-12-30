@@ -71,6 +71,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Account deletion now removes your iCloud records type by type and checks that
+  none are left, instead of relying on deleting the whole default zone.
 - Deleting your account now finishes right away and returns you to the welcome
   screen. If Apple still lists the app under Sign in with Apple, you're shown how
   to remove it.

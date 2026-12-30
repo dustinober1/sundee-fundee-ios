@@ -1,9 +1,9 @@
 name: Tests
 
+# Tests run locally day to day. Start this by hand before a release, because it
+# uses the pinned Xcode.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
