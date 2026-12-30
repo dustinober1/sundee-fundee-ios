@@ -138,12 +138,6 @@ public class DashboardViewModel: ObservableObject {
         await loadTodayGuidance(cyclePhaseCache: nil)
     }
 
-    public func applyMissedWorkoutRecovery() async {
-        missedWorkoutRecoveryPlan = nil
-        await loadWeeklyPlan()
-        await loadTodayGuidance(cyclePhaseCache: nil)
-    }
-
     public func buildStarterWorkout() async -> Workout {
         let settings = await loadUserSettings()
         let workout = StarterWorkoutBuilder.build(
@@ -509,9 +503,14 @@ public class DashboardViewModel: ObservableObject {
             )
             weeklyStreak = StreakService.calculate(workouts: workouts, targetPerWeek: plan.targetWorkoutCount)
 
+            // Every user gets a default plan, so days before they started
+            // must not count as missed.
+            let firstPlanDate = await service.firstPlanDate() ?? plan.dateCreated
+            let firstWorkoutDate = workouts.compactMap(\.completedAt).min() ?? firstPlanDate
             missedWorkoutRecoveryPlan = MissedWorkoutRecoveryService.recoveryPlan(
                 preferredWeekdays: plan.preferredWeekdays,
-                workouts: workouts
+                workouts: workouts,
+                startedOn: min(firstPlanDate, firstWorkoutDate)
             )
         }
     }
