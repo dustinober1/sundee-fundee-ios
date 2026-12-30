@@ -100,40 +100,22 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
 
     // MARK: - User Summary Content
 
-    func testRecoveryPlan_SummaryMentionsRescheduledAndDropped() {
-        let plan = [
-            makeSession(day: 1, name: "Bench", focus: "Upper", minutes: 60, priority: .compound),
-            makeSession(day: 2, name: "Walk", focus: "Conditioning", minutes: 90, priority: .conditioning),
-            makeSession(day: 6, name: "Saturday", focus: "Lower", minutes: 90, priority: .compound),
-        ]
-        let result = MissedWorkoutRecoveryService.recoveryPlan(
-            weeklyPlan: plan,
-            completedDays: [],
-            missedDays: [1, 2],
-            currentDay: 5
+    func testRecoveryPlan_SummaryCountsMissedWorkoutsWithoutClaimingToMoveThem() {
+        let one = MissedWorkoutRecoveryService.recoveryPlan(
+            weeklyPlan: standardPlan, completedDays: [], missedDays: [1], currentDay: 2
+        )
+        let two = MissedWorkoutRecoveryService.recoveryPlan(
+            weeklyPlan: standardPlan, completedDays: [], missedDays: [1, 3], currentDay: 4
         )
 
-        XCTAssertNotNil(result)
-        // Walk (90 min) should be dropped since Saturday already has 90 min (90+90=180 > 120).
-        // Bench (60 min) should fit (60+90=150... still > 120). So actually both might be dropped
-        // since day 6 has 90 min. Let's just verify the summary mentions the count.
-        let summary = result?.userSummary ?? ""
-        XCTAssertTrue(
-            summary.contains("Rescheduled") || summary.contains("dropped"),
-            "Summary should mention rescheduled and/or dropped sessions"
+        XCTAssertEqual(
+            one?.userSummary,
+            "You missed 1 planned workout this week. Fit it in when you can, or carry on with your next one."
         )
-    }
-
-    func testRecoveryPlan_ActionTitle_WhenSessionsRescheduled() {
-        let plan = standardPlan
-        let result = MissedWorkoutRecoveryService.recoveryPlan(
-            weeklyPlan: plan,
-            completedDays: [],
-            missedDays: [1],
-            currentDay: 2
+        XCTAssertEqual(
+            two?.userSummary,
+            "You missed 2 planned workouts this week. Fit them in when you can, or carry on with your next one."
         )
-
-        XCTAssertEqual(result?.actionTitle, "Recover this week")
     }
 
     // MARK: - Preserves ScheduleReshuffler Behavior
@@ -238,6 +220,7 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
                 XCTAssertNil(MissedWorkoutRecoveryService.recoveryPlan(
                     preferredWeekdays: mondayWednesdayFriday,
                     workouts: done,
+                    startedOn: try may(1),
                     now: try may(day),
                     calendar: calendar
                 ), "Week starting on \(firstWeekday), May \(day)")
@@ -251,6 +234,7 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
             XCTAssertNil(MissedWorkoutRecoveryService.recoveryPlan(
                 preferredWeekdays: mondayWednesdayFriday,
                 workouts: [],
+                startedOn: try may(1),
                 now: try may(18),
                 calendar: calendar
             ), "Monday isn't over yet")
@@ -258,10 +242,11 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
             let plan = MissedWorkoutRecoveryService.recoveryPlan(
                 preferredWeekdays: mondayWednesdayFriday,
                 workouts: [],
+                startedOn: try may(1),
                 now: try may(19),
                 calendar: calendar
             )
-            XCTAssertEqual(plan?.userSummary, "Rescheduled 1 workout")
+            XCTAssertEqual(plan?.userSummary.hasPrefix("You missed 1 planned workout "), true)
         }
     }
 
@@ -270,6 +255,7 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
         XCTAssertNil(MissedWorkoutRecoveryService.recoveryPlan(
             preferredWeekdays: mondayWednesdayFriday,
             workouts: [],
+            startedOn: try may(1),
             now: try may(17),
             calendar: try calendar(firstWeekday: 1)
         ))
@@ -277,17 +263,52 @@ final class MissedWorkoutRecoveryServiceTests: XCTestCase {
         XCTAssertEqual(MissedWorkoutRecoveryService.recoveryPlan(
             preferredWeekdays: mondayWednesdayFriday,
             workouts: [],
+            startedOn: try may(1),
             now: try may(17),
             calendar: try calendar(firstWeekday: 2)
-        )?.userSummary, "Rescheduled 2 workouts, dropped 1 session")
+        )?.userSummary.hasPrefix("You missed 3 planned workouts "), true)
     }
 
     func testWeekdays_PlannedSundayIsMissedOnMondayWhenWeekStartsSunday() throws {
         XCTAssertNotNil(MissedWorkoutRecoveryService.recoveryPlan(
             preferredWeekdays: [1],
             workouts: [],
+            startedOn: try may(1),
             now: try may(18),
             calendar: try calendar(firstWeekday: 1)
         ))
+    }
+
+    // MARK: - New Users
+
+    func testNewUser_DaysUpToTheirFirstDayAreNotMissed() throws {
+        for firstWeekday in [1, 2] {
+            let calendar = try calendar(firstWeekday: firstWeekday)
+            func plan(startedOn: Int, today: Int) throws -> MissedWorkoutRecoveryPlan? {
+                MissedWorkoutRecoveryService.recoveryPlan(
+                    preferredWeekdays: mondayWednesdayFriday,
+                    workouts: [],
+                    startedOn: try may(startedOn),
+                    now: try may(today),
+                    calendar: calendar
+                )
+            }
+
+            // Started Thursday: Monday and Wednesday were before their time.
+            XCTAssertNil(try plan(startedOn: 21, today: 21))
+            XCTAssertNil(try plan(startedOn: 21, today: 22))
+            // Friday was theirs, so it counts once it has passed.
+            XCTAssertEqual(
+                try plan(startedOn: 21, today: 23)?.userSummary.hasPrefix("You missed 1 planned workout "),
+                true
+            )
+            // Started on a planned day: that first day doesn't count either.
+            XCTAssertNil(try plan(startedOn: 18, today: 19))
+            // Started in an earlier week: everything counts.
+            XCTAssertEqual(
+                try plan(startedOn: 14, today: 21)?.userSummary.hasPrefix("You missed 2 planned workouts "),
+                true
+            )
+        }
     }
 }
