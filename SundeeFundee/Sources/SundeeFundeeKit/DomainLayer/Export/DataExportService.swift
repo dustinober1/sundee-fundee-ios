@@ -48,7 +48,7 @@ public struct DataExportService: Sendable {
             celebrations: decodeSection("celebration-event", from: sectionsByID),
             enrolledPrograms: decodeSection("enrolled-program", from: sectionsByID),
             weeklyTrainingPlans: decodeSection("weekly-plan", from: sectionsByID),
-            cycleSettings: decodeSection("cycle-settings", from: sectionsByID).first,
+            cycleSettings: (decodeSection("cycle-settings", from: sectionsByID) as [CycleSettingsRecord]).first,
             equipmentProfiles: decodeSection("equipment-profile", from: sectionsByID),
             workoutEffortLogs: decodeSection("workout-effort", from: sectionsByID),
             adaptationDecisionRecords: decodeSection("workout-adaptation", from: sectionsByID),
