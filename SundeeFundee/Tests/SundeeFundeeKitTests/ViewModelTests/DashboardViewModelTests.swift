@@ -137,6 +137,17 @@ struct DashboardViewModelTests {
         #expect(viewModel.weeklyPlanProgress?.completed == viewModel.workoutsThisWeek)
     }
 
+    @Test func brandNewUserHasNoMissedWorkouts() async {
+        let healthClient = MockHealthKitClient()
+        healthClient.isAvailable = false
+        let viewModel = DashboardViewModel(healthClient: healthClient, dataClient: MockCloudKitClient())
+
+        await viewModel.resetWeeklyPlan()
+
+        #expect(viewModel.weeklyPlanProgress != nil)
+        #expect(viewModel.missedWorkoutRecoveryPlan == nil)
+    }
+
     @Test func weeklyCountRefreshesWhenItIsAlreadyAboveZero() async throws {
         let now = Date()
         let healthClient = MockHealthKitClient()
