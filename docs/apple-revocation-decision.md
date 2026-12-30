@@ -1,6 +1,29 @@
-# Apple authorization revocation — decision required
+# Apple authorization revocation
 
-Status: **Proposed, not approved or implemented**, 2026-11-14.
+## Decision, 2026-12-29
+
+The product owner chose to stay CloudKit-only. No revocation service is
+authorized. Deletion no longer waits for revocation:
+
+1. The user re-authenticates with Apple, and all account data is deleted.
+2. The app clears its credentials and returns to the signed-out screen.
+3. If Apple does not confirm that access is revoked, the app shows how to remove
+   Sundee Fundee under Sign in with Apple. It never claims that this happened.
+4. If the app is interrupted after data deletion, the next launch finishes
+   without another Apple sign-in.
+
+Basis: [TN3194](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple)
+says an app without tokens must still fulfil the deletion and direct the user to
+revoke manually. **Remaining risk:** its wording covers apps without a token *or
+authorization code*, and this app does receive a code. App Review could ask for
+the REST API, so explain the design in the review notes.
+
+The sections below are the original 2026-11-14 proposal, kept for reference.
+Where they say deletion stays pending, this decision replaces them.
+
+## Original proposal
+
+Status: **Superseded by the decision above.** Written 2026-11-14.
 Owner: product/privacy owner and Apple Developer account owner.
 Blocks automatic SF-004 acceptance. No new service is authorized by this note.
 
