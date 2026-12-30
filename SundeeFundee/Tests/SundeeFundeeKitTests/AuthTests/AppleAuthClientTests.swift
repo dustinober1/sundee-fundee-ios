@@ -5,13 +5,22 @@ import XCTest
 
 // MARK: - AppleAuthClientTests
 //
-// NOTE: Sign in with Apple tests require a real device and cannot run in CI.
+// NOTE: Interactive Sign in with Apple tests require a real device.
 // The full sign-in flow tests are commented out and should be run manually.
 // Use MockAppleAuthClient for unit testing instead.
 
 // MARK: - AuthError Tests (can run without Apple ID)
 
 final class AuthErrorTests: XCTestCase {
+    func testProductionRevocationCannotReportSuccessWithoutTrustedService() async throws {
+        do {
+            try await AppleAuthClient().revokeToken(authorizationCode: Data("test-code-not-a-token".utf8))
+            XCTFail("An authorization code alone cannot revoke Apple access")
+        } catch let error as AppleRevocationError {
+            XCTAssertEqual(error, .trustedServiceRequired)
+        }
+    }
+
     func testCancelled_Description() {
         let error = AuthError.cancelled
 
@@ -389,6 +398,57 @@ final class AppleCredentialStateTests: XCTestCase {
 // MARK: - AppleAuthClient Basic Tests
 
 final class AppleAuthClientBasicTests: XCTestCase {
+    func testUnsupportedNativeCredentialStateThrowsLookupFailure() async throws {
+        let native = try XCTUnwrap(ASAuthorizationAppleIDProvider.CredentialState(rawValue: 999))
+        XCTAssertThrowsError(try AppleAuthClient.mapCredentialState(native)) { error in
+            guard case AuthError.credentialStateCheckFailed = error else {
+                return XCTFail("Unsupported state must be a lookup failure, not revocation proof")
+            }
+        }
+        let client = AppleAuthClient { _, completion in completion(native, nil) }
+        do {
+            _ = try await client.getCredentialState(forUserID: "native-adapter-subject")
+            XCTFail("Unsupported native state must not return .notFound")
+        } catch {
+            guard case AuthError.credentialStateCheckFailed = error else {
+                return XCTFail("Expected credential lookup failure, received \(error)")
+            }
+        }
+    }
+
+    func testNativeCredentialMappingPreservesKnownStates() async throws {
+        let states: [(ASAuthorizationAppleIDProvider.CredentialState, AppleCredentialState)] = [
+            (.authorized, .authorized), (.revoked, .revoked),
+            (.notFound, .notFound), (.transferred, .transferred)
+        ]
+        for (native, expected) in states {
+            XCTAssertEqual(try AppleAuthClient.mapCredentialState(native), expected)
+            let client = AppleAuthClient { userID, completion in
+                XCTAssertEqual(userID, "native-adapter-subject")
+                completion(native, nil)
+            }
+            let actual = try await client.getCredentialState(forUserID: "native-adapter-subject")
+            XCTAssertEqual(actual, expected)
+        }
+    }
+
+    func testNativeCredentialCallbackErrorTakesPrecedenceOverState() async {
+        for native in [ASAuthorizationAppleIDProvider.CredentialState.revoked, .notFound, .authorized, .transferred] {
+            let client = AppleAuthClient { _, completion in
+                completion(native, NSError(domain: "NativeCredentialLookup", code: 42))
+            }
+            do {
+                _ = try await client.getCredentialState(forUserID: "native-adapter-subject")
+                XCTFail("A callback error must never establish credential state")
+            } catch let AuthError.credentialStateCheckFailed(underlying) {
+                XCTAssertEqual((underlying as NSError?)?.domain, "NativeCredentialLookup")
+                XCTAssertEqual((underlying as NSError?)?.code, 42)
+            } catch {
+                XCTFail("Expected credential lookup failure, received \(error)")
+            }
+        }
+    }
+
     func testInit() async {
         let client = AppleAuthClient()
         XCTAssertNotNil(client)

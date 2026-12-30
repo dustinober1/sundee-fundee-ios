@@ -107,10 +107,13 @@ DEFINE SCHEMA
         "___etag"               STRING,
         "___modTime"            TIMESTAMP,
         "___modifiedBy"         REFERENCE,
-        "___recordID"           REFERENCE,
+        "___recordID"           REFERENCE QUERYABLE,
         avgWorkoutsPerWeek      INT64 QUERYABLE SORTABLE,
+        avoidedExercises        LIST<STRING>,
         energyDistribution      STRING QUERYABLE SEARCHABLE SORTABLE,
+        favoriteExercises       LIST<STRING>,
         lastUpdated             STRING QUERYABLE SEARCHABLE SORTABLE,
+        preferredFocusAreas     LIST<STRING>,
         preferredEquipment      STRING QUERYABLE SEARCHABLE SORTABLE,
         preferredSessionMinutes INT64 QUERYABLE SORTABLE,
         totalWorkoutsObserved   INT64 QUERYABLE SORTABLE,
@@ -312,7 +315,7 @@ DEFINE SCHEMA
         "___etag"       STRING,
         "___modTime"    TIMESTAMP,
         "___modifiedBy" REFERENCE,
-        "___recordID"   REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
         createdAt       STRING QUERYABLE SEARCHABLE SORTABLE,
         email           STRING QUERYABLE SEARCHABLE SORTABLE,
         familyName      STRING QUERYABLE SEARCHABLE SORTABLE,
@@ -593,6 +596,193 @@ DEFINE SCHEMA
         message         STRING,
         statusRaw       STRING QUERYABLE SEARCHABLE SORTABLE,
         threadID        STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    // Private user record types written by app services and tracked by the
+    // lifecycle registry. These entries have not been deployed to Production.
+    RECORD TYPE AccountabilityPodRecord (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        creatorID       STRING QUERYABLE SEARCHABLE SORTABLE,
+        dateCreated     STRING QUERYABLE SEARCHABLE SORTABLE,
+        dateUpdated     STRING QUERYABLE SEARCHABLE SORTABLE,
+        id              STRING,
+        inviteCode      STRING QUERYABLE SEARCHABLE SORTABLE,
+        members         LIST<STRING>,
+        name            STRING QUERYABLE SEARCHABLE SORTABLE,
+        weeklyGoal      STRING,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE AcceptedSubstitution (
+        "___createTime"     TIMESTAMP,
+        "___createdBy"      REFERENCE,
+        "___etag"           STRING,
+        "___modTime"        TIMESTAMP,
+        "___modifiedBy"     REFERENCE,
+        "___recordID"       REFERENCE QUERYABLE,
+        accepted            INT64 QUERYABLE SORTABLE,
+        date                STRING QUERYABLE SEARCHABLE SORTABLE,
+        originalExercise    STRING QUERYABLE SEARCHABLE SORTABLE,
+        reason              STRING,
+        substituteExercise  STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE CoachPlanFeedback (
+        "___createTime"   TIMESTAMP,
+        "___createdBy"    REFERENCE,
+        "___etag"         STRING,
+        "___modTime"      TIMESTAMP,
+        "___modifiedBy"   REFERENCE,
+        "___recordID"     REFERENCE QUERYABLE,
+        copySource        STRING QUERYABLE SEARCHABLE SORTABLE,
+        dateCreated       STRING QUERYABLE SEARCHABLE SORTABLE,
+        id                STRING,
+        promptVersion     STRING QUERYABLE SEARCHABLE SORTABLE,
+        ratingRaw         STRING QUERYABLE SEARCHABLE SORTABLE,
+        reasonCodesJSON   STRING,
+        surface           STRING QUERYABLE SEARCHABLE SORTABLE,
+        workoutID         STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE CoachWeeklySummary (
+        "___createTime"     TIMESTAMP,
+        "___createdBy"      REFERENCE,
+        "___etag"           STRING,
+        "___modTime"        TIMESTAMP,
+        "___modifiedBy"     REFERENCE,
+        "___recordID"       REFERENCE QUERYABLE,
+        generatedAt         STRING QUERYABLE SEARCHABLE SORTABLE,
+        muscleGroupsHit     LIST<STRING>,
+        observations        LIST<STRING>,
+        recommendations     LIST<STRING>,
+        totalMinutes        INT64 QUERYABLE SORTABLE,
+        weekStartDate       STRING QUERYABLE SEARCHABLE SORTABLE,
+        workoutsCompleted  INT64 QUERYABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE GrowthEvent (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        dateCreated     STRING QUERYABLE SEARCHABLE SORTABLE,
+        id              STRING,
+        name            STRING QUERYABLE SEARCHABLE SORTABLE,
+        propertiesJSON  STRING,
+        source          STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE ProgramSessionRecord (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        id              STRING,
+        programId       STRING QUERYABLE SEARCHABLE SORTABLE,
+        sessionId       STRING QUERYABLE SEARCHABLE SORTABLE,
+        week            INT64 QUERYABLE SORTABLE,
+        workoutId       STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE PodEncouragementRecord (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        dateCreated     STRING QUERYABLE SEARCHABLE SORTABLE,
+        id              STRING,
+        nudgeTypeRaw    STRING QUERYABLE SEARCHABLE SORTABLE,
+        podID           STRING QUERYABLE SEARCHABLE SORTABLE,
+        recipientID     STRING QUERYABLE SEARCHABLE SORTABLE,
+        senderID        STRING QUERYABLE SEARCHABLE SORTABLE,
+        senderName      STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE WorkoutCompletionCheckIn (
+        "___createTime"     TIMESTAMP,
+        "___createdBy"      REFERENCE,
+        "___etag"           STRING,
+        "___modTime"        TIMESTAMP,
+        "___modifiedBy"     REFERENCE,
+        "___recordID"       REFERENCE QUERYABLE,
+        dateCreated         STRING QUERYABLE SEARCHABLE SORTABLE,
+        id                  STRING,
+        pain                INT64 QUERYABLE SORTABLE,
+        sessionRPE          INT64 QUERYABLE SORTABLE,
+        soreness            INT64 QUERYABLE SORTABLE,
+        wasRightForToday    INT64 QUERYABLE SORTABLE,
+        workoutID           STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE WorkoutCompletionMemory (
+        "___createTime"             TIMESTAMP,
+        "___createdBy"              REFERENCE,
+        "___etag"                   STRING,
+        "___modTime"                TIMESTAMP,
+        "___modifiedBy"             REFERENCE,
+        "___recordID"               REFERENCE QUERYABLE,
+        dateCreated                 STRING QUERYABLE SEARCHABLE SORTABLE,
+        energyLevel                 STRING QUERYABLE SEARCHABLE SORTABLE,
+        exerciseNames               LIST<STRING>,
+        id                          STRING,
+        painRelatedSwaps            LIST<STRING>,
+        personalRecords             LIST<STRING>,
+        skippedOrChangedExercises   LIST<STRING>,
+        substitutionsAccepted       LIST<STRING>,
+        workoutID                   STRING QUERYABLE SEARCHABLE SORTABLE,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE WorkoutEdit (
+        "___createTime"       TIMESTAMP,
+        "___createdBy"        REFERENCE,
+        "___etag"             STRING,
+        "___modTime"          TIMESTAMP,
+        "___modifiedBy"       REFERENCE,
+        "___recordID"         REFERENCE QUERYABLE,
+        date                  STRING QUERYABLE SEARCHABLE SORTABLE,
+        editType              STRING QUERYABLE SEARCHABLE SORTABLE,
+        exerciseName          STRING QUERYABLE SEARCHABLE SORTABLE,
+        replacementExercise   STRING QUERYABLE SEARCHABLE SORTABLE,
         GRANT WRITE TO "_creator",
         GRANT CREATE TO "_icloud",
         GRANT READ TO "_world"

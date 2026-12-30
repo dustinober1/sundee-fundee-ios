@@ -44,6 +44,7 @@ public class DashboardViewModel: ObservableObject {
 
     private let healthClient: HealthClientProtocol
     private let dataClient: DataClientProtocol
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
     private var hasRequestedHealthAuth = false
     private var hasTrackedFirstWorkoutPrompt = false
     private var cachedCyclePhase: CyclePhase?
@@ -262,8 +263,6 @@ public class DashboardViewModel: ObservableObject {
         cycleMultiplier: Double,
         recoveryMultiplier: Double
     ) -> Workout {
-        let maxRecords = maxes.map { ExerciseMax(name: $0.exerciseName, weightKg: $0.unit == .kg ? $0.weight : $0.weight / 2.20462) }
-        _ = maxRecords
         return Workout(
             id: id,
             date: date,
@@ -293,11 +292,12 @@ public class DashboardViewModel: ObservableObject {
                 if !ex.bodyweightOnly,
                    let userMax = maxes.first(where: { $0.exerciseName.caseInsensitiveCompare(ex.exercise) == .orderedSame }) {
                     prescribedWeight = calculatePrescribedWeight(
-                        max: userMax.weight,
+                        max: WeightQuantity(value: userMax.weight, unit: userMax.unit).kilograms,
                         reps: repCount > 0 ? repCount : 5,
                         overridePercentage: ex.percent1RM,
                         cycleMultiplier: cycleMultiplier,
-                        recoveryMultiplier: recoveryMultiplier
+                        recoveryMultiplier: recoveryMultiplier,
+                        unit: .kg
                     )
                 }
 
@@ -318,7 +318,8 @@ public class DashboardViewModel: ObservableObject {
                     targetSets: targetSets,
                     restMinutes: ex.restMinutes
                 )
-            }
+            },
+            weightUnit: .kg
         )
     }
 
@@ -616,7 +617,8 @@ public class DashboardViewModel: ObservableObject {
         let workoutTitle = nextWorkout ?? action.title
         let rec = decision.kind.rawValue
         let guidance = decision.subtitle
-        SharedSnapshotStore.writeNextWorkout(
+        SharedSnapshotStore.withSession(snapshotSessionToken) {
+            SharedSnapshotStore.writeNextWorkout(
             NextWorkoutSnapshot(
                 workoutName: workoutTitle,
                 recommendationRaw: rec,
@@ -624,7 +626,8 @@ public class DashboardViewModel: ObservableObject {
                 scheduledDate: now,
                 capturedAt: now
             )
-        )
+            )
+        }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "NextWorkoutWidget")
         #endif

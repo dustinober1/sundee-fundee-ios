@@ -293,7 +293,7 @@ struct DataExportServiceTests {
         #expect(parsed is [String: Any])
     }
 
-    @Test("Encoded JSON contains all expected top-level keys")
+    @Test("Encoded JSON contains a versioned manifest and registry sections")
     func testEncodedJSONContainsExpectedKeys() throws {
         let client = MockCloudKitClient()
         let service = DataExportService(dataClient: client)
@@ -302,28 +302,134 @@ struct DataExportServiceTests {
         let jsonData = try service.encode(data)
         let parsed = try JSONSerialization.jsonObject(with: jsonData) as! [String: Any]
 
-        // Non-optional keys are always present; cycleSettings is omitted when nil.
         let alwaysPresentKeys: Set<String> = [
             "appVersion",
-            "benchmarkResults",
-            "celebrations",
-            "completedWorkoutRecords",
-            "cyclePhaseInfo",
-            "enrolledPrograms",
+            "completeness",
             "exportDate",
-            "injuries",
-            "oneRepMaxRecords",
-            "painLogs",
-            "weeklyTrainingPlans",
-            "workouts",
-            "equipmentProfiles",
-            "workoutEffortLogs",
-            "adaptationDecisionRecords",
-            "symptomCheckInRecords",
-            "returnToLiftingRampRecords",
-            "buddyCheckInRecords",
+            "registryVersion",
+            "schemaVersion",
+            "sections",
         ]
         #expect(alwaysPresentKeys.isSubset(of: parsed.keys))
+        #expect(parsed["schemaVersion"] as? Int == ExportedData.exportSchemaVersion)
+        #expect(parsed["registryVersion"] as? Int == RecordLifecycleRegistry.version)
+        #expect(parsed["completeness"] as? String == "complete")
+        #expect((parsed["sections"] as? [[String: Any]])?.isEmpty == true)
+    }
+
+    @Test("Export sections are generated from the full lifecycle registry")
+    func testExportSectionsCoverTheLifecycleRegistry() async throws {
+        let client = MockCloudKitClient()
+        let fixtures = try lifecycleMigrationFixtures()
+        for descriptor in RecordLifecycleRegistry.exportDescriptors {
+            let fields = try JSONDecoder().decode([String: LifecycleJSONValue].self,
+                                                  from: #require(fixtures[descriptor.id]))
+            let id: String
+            if case .string(let existing)? = fields["id"] { id = existing }
+            else { id = "fixture-\(descriptor.id)" }
+            try await client.saveRawRecords(
+                [LifecycleRecord(id: id, fields: fields)],
+                recordType: descriptor.cloudKitRecordType
+            )
+        }
+
+        let data = await DataExportService(dataClient: client).exportAll()
+
+        #expect(data.exportSections.map(\.id) == RecordLifecycleRegistry.descriptors.map(\.id)
+                + RecordLifecycleRegistry.localSurfaces.map(\.id))
+        for descriptor in RecordLifecycleRegistry.descriptors {
+            let section = try #require(data.exportSections.first { $0.id == descriptor.id })
+            switch descriptor.exportPolicy {
+            case .include:
+                #expect(section.status == .complete)
+                #expect(section.recordCount == 1)
+                #expect(section.sources.contains {
+                    $0.storageName == descriptor.cloudKitRecordType
+                        && $0.records.count == 1
+                })
+            case .notApplicable:
+                #expect(section.status == .notApplicable)
+                #expect(section.recordCount == 0)
+                #expect(section.reason != nil)
+            }
+        }
+        let pod = try #require(data.exportSections.first { $0.id == "accountability-pod" })
+        #expect(pod.sources.flatMap(\.records).allSatisfy { $0.fields["inviteCode"] == nil })
+        #expect(pod.fieldSemantics.contains("inviteCode"))
+    }
+
+    @Test("A failed registry fetch is marked partial and can be retried")
+    func testExportFetchFailureIsVisibleAndRetryable() async throws {
+        let client = MockCloudKitClient()
+        try await client.save(
+            Workout(id: "w1", date: Date(), name: "Partial export fixture", exercises: []),
+            recordType: "Workout"
+        )
+        client.setFetchFailure(true, for: "Workout")
+
+        let service = DataExportService(dataClient: client)
+        let partial = await service.exportAll()
+        let workoutSection = try #require(partial.exportSections.first { $0.id == "workout" })
+        #expect(workoutSection.status == .failed)
+        #expect(workoutSection.sources.first?.status == .failed)
+        #expect(workoutSection.sources.first?.failureMessage != nil)
+        #expect(workoutSection.recordCount == 0)
+
+        let partialJSON = try service.encode(partial)
+        let jsonDecoder = JSONDecoder()
+        jsonDecoder.dateDecodingStrategy = .iso8601
+        let partialDocument = try jsonDecoder.decode(
+            DataExportDocument.self,
+            from: partialJSON
+        )
+        #expect(partialDocument.completeness == .partial)
+        #expect(partialDocument.sections.first { $0.id == "workout" }?.status == .failed)
+
+        client.setFetchFailure(false, for: "Workout")
+        let retried = await service.exportAll()
+        let retriedWorkoutSection = try #require(
+            retried.exportSections.first { $0.id == "workout" }
+        )
+        #expect(retriedWorkoutSection.status == .complete)
+        #expect(retriedWorkoutSection.recordCount == 1)
+    }
+
+    @Test("Registry export includes manual period logs without exporting public tokens")
+    func testExportIncludesPeriodLogsAndExcludesPublicSharedRecords() async throws {
+        let client = MockCloudKitClient()
+        try await client.save(
+            PeriodLogRecord(
+                id: "period-1",
+                startDate: Date(timeIntervalSince1970: 1_753_528_400)
+            ),
+            recordType: "PeriodLogRecord"
+        )
+        try await client.save(
+            ChallengeInvite(
+                id: "invite-private",
+                inviteToken: "SECRET-TOKEN",
+                template: ChallengeShareTemplate(
+                    challengeType: .lifetimeVolume,
+                    title: "Shared challenge",
+                    createdByUserID: "account-a"
+                ),
+                createdByUserID: "account-a"
+            ),
+            recordType: "ChallengeInvite"
+        )
+
+        let service = DataExportService(dataClient: client)
+        let data = await service.exportAll()
+        let periodSection = try #require(data.exportSections.first { $0.id == "period-log" })
+        let publicSection = try #require(data.exportSections.first { $0.id == "challenge-invite" })
+        #expect(periodSection.status == .complete)
+        #expect(periodSection.recordCount == 1)
+        #expect(publicSection.status == .notApplicable)
+
+        let json = try service.encode(data)
+        let text = try #require(String(data: json, encoding: .utf8))
+        #expect(!text.contains("SECRET-TOKEN"))
+        #expect(text.contains("PeriodLogRecord"))
     }
 
     @Test("JSON structure with multiple records — 3 workouts")
@@ -350,7 +456,15 @@ struct DataExportServiceTests {
         let jsonData = try service.encode(exported)
         let parsed = try JSONSerialization.jsonObject(with: jsonData) as! [String: Any]
 
-        let workoutsArray = parsed["workouts"] as! [[String: Any]]
+        let sections = parsed["sections"] as! [[String: Any]]
+        let workoutSection = try #require(sections.first {
+            $0["id"] as? String == "workout"
+        })
+        let sources = try #require(workoutSection["sources"] as? [[String: Any]])
+        let workoutSource = try #require(sources.first {
+            $0["storageName"] as? String == "Workout"
+        })
+        let workoutsArray = try #require(workoutSource["records"] as? [[String: Any]])
         #expect(workoutsArray.count == 3)
     }
 }

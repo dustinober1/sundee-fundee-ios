@@ -56,7 +56,7 @@ public enum ReportNarrator {
         if overview.totalVolume > 0 {
             sentences.append(
                 "Total training volume over this period was "
-                    + "\(formatNumber(overview.totalVolume)) (weight lifted × repetitions)."
+                    + "\(formatNumber(overview.totalVolume)) lb × reps (weight lifted × repetitions; confirmed units only)."
             )
         }
 
@@ -92,9 +92,9 @@ public enum ReportNarrator {
         for workout in completedWorkouts {
             guard let completedAt = workout.completedAt else { continue }
             if completedAt < midpoint {
-                firstHalf += workout.totalVolume
+                firstHalf += workout.totalVolume(in: .lbs) ?? 0
             } else {
-                secondHalf += workout.totalVolume
+                secondHalf += workout.totalVolume(in: .lbs) ?? 0
             }
         }
 

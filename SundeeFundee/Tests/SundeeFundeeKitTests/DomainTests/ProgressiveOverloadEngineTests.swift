@@ -15,7 +15,8 @@ final class ProgressiveOverloadEngineTests: XCTestCase {
         completedWeight: Double? = nil,
         targetReps: Int,
         actualReps: Int?,
-        setsCount: Int = 3
+        setsCount: Int = 3,
+        unit: WeightUnit = .lbs
     ) -> Workout {
         let sets = (0..<setsCount).map { index in
             ExerciseSet(
@@ -40,7 +41,8 @@ final class ProgressiveOverloadEngineTests: XCTestCase {
             date: date,
             name: "Session",
             exercises: [exercise],
-            completedAt: date
+            completedAt: date,
+            weightUnit: unit
         )
     }
 
@@ -144,7 +146,8 @@ final class ProgressiveOverloadEngineTests: XCTestCase {
             category: .compound,
             prescribedWeight: 50,
             targetReps: 5,
-            actualReps: 5
+            actualReps: 5,
+            unit: .kg
         )
         let compoundResult = ProgressiveOverloadEngine.evaluate(
             exerciseName: "Overhead Press",
@@ -163,7 +166,8 @@ final class ProgressiveOverloadEngineTests: XCTestCase {
             category: .isolation,
             prescribedWeight: 10,
             targetReps: 12,
-            actualReps: 12
+            actualReps: 12,
+            unit: .kg
         )
         let isolationResult = ProgressiveOverloadEngine.evaluate(
             exerciseName: "Lateral Raise",
@@ -185,7 +189,8 @@ final class ProgressiveOverloadEngineTests: XCTestCase {
             category: .compound,
             prescribedWeight: 100,
             targetReps: 5,
-            actualReps: 5
+            actualReps: 5,
+            unit: .kg
         )
         let effortLog = WorkoutEffortLog(
             workoutID: "deadlift-metric",

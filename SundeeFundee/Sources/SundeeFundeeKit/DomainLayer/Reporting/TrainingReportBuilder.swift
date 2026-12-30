@@ -41,7 +41,7 @@ public enum TrainingReportBuilder {
             return completedAt >= rangeStart && completedAt < rangeEnd
         }
 
-        let totalVolume = completedWorkouts.reduce(0.0) { $0 + $1.totalVolume }
+        let totalVolume = completedWorkouts.reduce(0.0) { $0 + ($1.totalVolume(in: .lbs) ?? 0) }
 
         let recordsInRange = exportedData.oneRepMaxRecords.filter {
             $0.date >= rangeStart && $0.date < rangeEnd

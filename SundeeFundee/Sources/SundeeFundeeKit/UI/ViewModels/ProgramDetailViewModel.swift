@@ -243,11 +243,12 @@ class ProgramDetailViewModel: ObservableObject {
                 if !ex.bodyweightOnly, ex.percent1RM != nil,
                    let userMax = maxes.first(where: { $0.exerciseName.lowercased() == ex.exercise.lowercased() }) {
                     prescribedWeight = calculatePrescribedWeight(
-                        max: userMax.weight,
+                        max: WeightQuantity(value: userMax.weight, unit: userMax.unit).kilograms,
                         reps: repCount > 0 ? repCount : 5,
                         overridePercentage: ex.percent1RM,
                         cycleMultiplier: cycleMultiplier,
-                        recoveryMultiplier: recoveryMultiplier
+                        recoveryMultiplier: recoveryMultiplier,
+                        unit: .kg
                     )
                 }
 
@@ -268,7 +269,8 @@ class ProgramDetailViewModel: ObservableObject {
                     targetSets: targetSets,
                     restMinutes: ex.restMinutes
                 )
-            }
+            },
+            weightUnit: .kg
         )
     }
 

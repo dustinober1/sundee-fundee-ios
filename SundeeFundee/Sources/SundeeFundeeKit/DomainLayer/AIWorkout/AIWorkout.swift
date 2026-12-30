@@ -203,7 +203,8 @@ public func buildWorkout(
                 return "\(notesPrefix) - \(generated.coachingSummary)"
             }
             return generated.coachingSummary
-        }()
+        }(),
+        weightUnit: .kg
     )
 }
 
@@ -524,7 +525,7 @@ public func applyWeights(
 
         let pct = aiDefaultPercentage(reps: ex.reps)
         let raw = matched.weightKg * pct * energyMult * cycleMult * recoveryMult
-        let rounded = Double(Int(raw / 5.0 + 0.5)) * 5.0
+        let rounded = WeightQuantity(value: raw, unit: .kg).roundedValue(in: .kg, increment: 2.5)
 
         // Store the effective percentage (including multipliers) for display
         let effectivePct = pct * energyMult * cycleMult * recoveryMult

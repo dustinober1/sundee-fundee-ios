@@ -32,6 +32,7 @@ public final class CyclePhaseCache: ObservableObject {
 
     private let healthClient: HealthClientProtocol
     private let dataClient: DataClientProtocol
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
 
     /// Minimum seconds between full refreshes.
     private let throttleInterval: TimeInterval = 60
@@ -256,14 +257,20 @@ public final class CyclePhaseCache: ObservableObject {
     // MARK: - Snapshot
 
     private func writeSnapshot() {
-        SharedSnapshotStore.writeCycle(
-            CyclePhaseSnapshot(
-                phaseRaw: currentPhase?.rawValue,
-                cycleDay: cycleDay,
-                capturedAt: Date(),
-                isSharkWeek: isSharkWeek
+        // `withSession` makes the token and frozen checks atomic under the
+        // shared snapshot lock, so a retained producer from a previous
+        // session cannot publish stale cycle state after sign-out/deletion,
+        // even across the App Group process boundary.
+        SharedSnapshotStore.withSession(snapshotSessionToken) {
+            SharedSnapshotStore.writeCycle(
+                CyclePhaseSnapshot(
+                    phaseRaw: currentPhase?.rawValue,
+                    cycleDay: cycleDay,
+                    capturedAt: Date(),
+                    isSharkWeek: isSharkWeek
+                )
             )
-        )
+        }
         WidgetCenter.shared.reloadTimelines(ofKind: "CyclePhaseWidget")
     }
 }

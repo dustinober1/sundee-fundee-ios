@@ -119,6 +119,7 @@ public struct ActiveWorkoutState: Codable, Hashable, Sendable {
     public var current: Current?
     public var nextUp: NextUp?
     public var rest: Rest?
+    public var weightUnitRaw: String?
 
     public init(
         workoutID: String = "",
@@ -129,7 +130,8 @@ public struct ActiveWorkoutState: Codable, Hashable, Sendable {
         progress: ActiveWorkoutProgress = .init(),
         current: Current? = nil,
         nextUp: NextUp? = nil,
-        rest: Rest? = nil
+        rest: Rest? = nil,
+        weightUnitRaw: String? = nil
     ) {
         self.workoutID = workoutID
         self.workoutName = workoutName
@@ -140,6 +142,7 @@ public struct ActiveWorkoutState: Codable, Hashable, Sendable {
         self.current = current
         self.nextUp = nextUp
         self.rest = rest
+        self.weightUnitRaw = weightUnitRaw
     }
 }
 
@@ -160,6 +163,7 @@ public struct LiveWorkoutActivityAttributes: Codable, Hashable, Sendable {
         public let current: CurrentStep?
         public let nextUp: UpcomingStep?
         public let rest: RestSummary?
+        public let weightUnitRaw: String?
 
         public init(
             status: Status,
@@ -168,7 +172,8 @@ public struct LiveWorkoutActivityAttributes: Codable, Hashable, Sendable {
             progress: ProgressSummary,
             current: CurrentStep?,
             nextUp: UpcomingStep?,
-            rest: RestSummary?
+            rest: RestSummary?,
+            weightUnitRaw: String? = nil
         ) {
             self.status = status
             self.lastUpdatedAt = lastUpdatedAt
@@ -177,6 +182,7 @@ public struct LiveWorkoutActivityAttributes: Codable, Hashable, Sendable {
             self.current = current
             self.nextUp = nextUp
             self.rest = rest
+            self.weightUnitRaw = weightUnitRaw
         }
     }
 
@@ -362,7 +368,8 @@ extension LiveWorkoutActivityAttributes {
                     elapsedSeconds: elapsedSeconds,
                     remainingSeconds: max(target - elapsedSeconds, 0)
                 )
-            }
+            },
+            weightUnitRaw: snapshot.weightUnitRaw
         )
     }
 

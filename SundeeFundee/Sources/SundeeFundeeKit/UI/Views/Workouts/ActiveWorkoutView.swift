@@ -56,6 +56,8 @@ public struct ActiveWorkoutView: View {
     @State private var showingCompletionCheckIn = false
     @State private var showingPlateCalculator = false
     @State private var showingWarmupRamp = false
+    @State private var showingFullScreenRestTimer = false
+    @State private var showingTechniqueSheet = false
     @State private var undoBlockedReason: String?
     @State private var equipmentProfiles: [EquipmentProfile] = []
     @ScaledMetric(relativeTo: .largeTitle) private var restTimerFontSize: CGFloat = 40
@@ -79,6 +81,17 @@ public struct ActiveWorkoutView: View {
             } else {
                 activeWorkoutView
             }
+
+            if let celebration = viewModel.activeCelebrationBanner {
+                ArtDecoCelebrationOverlay(
+                    title: celebrationTitle(celebration).uppercased(),
+                    subtitle: celebrationSubtitle(celebration, unit: viewModel.weightUnit == .kg ? "kg" : "lb"),
+                    onDismiss: {
+                        viewModel.activeCelebrationBanner = nil
+                    }
+                )
+                .zIndex(100)
+            }
         }
         .artDecoBackground()
         .scrollDismissesKeyboard(.interactively)
@@ -90,12 +103,48 @@ public struct ActiveWorkoutView: View {
                 isRepsFocused = false
             }
         )
+        .interactiveDismissDisabled(!viewModel.isComplete && viewModel.saveState == .saveFailed)
+        .safeAreaInset(edge: .bottom) {
+            VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
+                Text(viewModel.saveState.message)
+                    .font(AppTheme.Typography.labelSmall)
+                if let error = viewModel.errorMessage {
+                    Text(error).font(AppTheme.Typography.bodySmall)
+                }
+                if viewModel.saveState == .saveFailed || viewModel.saveState == .syncPending {
+                    HStack {
+                        Button(viewModel.saveState == .saveFailed ? "Retry Save" : "Retry Sync") {
+                            Task { await viewModel.retrySave() }
+                        }
+                        .disabled(viewModel.isFinishing)
+                        if let supportURL = URL(string: "https://sundeefundee.com/support/") {
+                            Link("Contact support", destination: supportURL)
+                        }
+                    }
+                }
+            }
+            .foregroundStyle(AppTheme.Text.primary)
+            .padding(AppTheme.Spacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.Background.card)
+        }
+        .alert("Confirm original weight unit", isPresented: Binding(
+            get: { viewModel.needsWeightUnitConfirmation }, set: { _ in }
+        )) {
+            Button("This workout was in pounds") {
+                Task { await viewModel.confirmLegacyWeightUnit(.lbs) }
+            }
+            Button("This workout was in kilograms") {
+                Task { await viewModel.confirmLegacyWeightUnit(.kg) }
+            }
+        } message: {
+            Text("This older workout did not record its weight unit. Choose the unit used when it was created; your current preference cannot safely determine it.")
+        }
         .alert("Abandon Workout?", isPresented: $showAbandonAlert) {
             Button("Keep Going", role: .cancel) { }
             Button("Abandon", role: .destructive) {
                 Task {
-                    await viewModel.abandonWorkout()
-                    dismiss()
+                    if await viewModel.abandonWorkout() { dismiss() }
                 }
             }
         } message: {
@@ -131,6 +180,13 @@ public struct ActiveWorkoutView: View {
                     title: "\(pr.exerciseName) \(pr.weight) \(pr.unit)"
                 )
             )
+        }
+        #endif
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showingFullScreenRestTimer) {
+            RestTimerOverlayView(viewModel: viewModel) {
+                showingFullScreenRestTimer = false
+            }
         }
         #endif
         #if os(iOS)
@@ -232,9 +288,18 @@ public struct ActiveWorkoutView: View {
                 showingStationTakenPicker = true
             }
 
+            Button("View Technique Cues") {
+                showingTechniqueSheet = true
+            }
+
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Choose an adjustment for this workout.")
+        }
+        .sheet(isPresented: $showingTechniqueSheet) {
+            if let exercise = viewModel.currentExercise {
+                ExerciseTechniqueSheet(exerciseName: exercise.name)
+            }
         }
         .confirmationDialog("Station taken", isPresented: $showingStationTakenPicker) {
             ForEach(BlockedStationKind.allCases, id: \.self) { station in
@@ -494,7 +559,7 @@ public struct ActiveWorkoutView: View {
                                     return "BW"
                                 }
                                 if set.prescribedWeight > 0 {
-                                    return "\(Int(set.prescribedWeight))"
+                                    return set.prescribedWeight.formatted(.number.grouping(.never))
                                 }
                                 if let pct = set.prescribedPercentage {
                                     return "\(Int(pct * 100))%"
@@ -829,7 +894,7 @@ public struct ActiveWorkoutView: View {
                                     return "BW"
                                 }
                                 if set.prescribedWeight > 0 {
-                                    return "\(Int(set.prescribedWeight))"
+                                    return set.prescribedWeight.formatted(.number.grouping(.never))
                                 }
                                 if let pct = set.prescribedPercentage {
                                     return "\(Int(pct * 100))%"
@@ -1068,7 +1133,7 @@ public struct ActiveWorkoutView: View {
             }
 
             TextField(
-                prescribedWeight > 0 ? "\(Int(prescribedWeight))" : "Enter weight",
+                prescribedWeight > 0 ? String(prescribedWeight) : "Enter weight",
                 text: $weightInput
             )
             .font(AppTheme.Typography.displaySmall)
@@ -1106,7 +1171,7 @@ public struct ActiveWorkoutView: View {
         let current = Double(weightInput) ?? (viewModel.currentSet?.prescribedWeight ?? 0)
         let newWeight = max(0, current + delta)
         if newWeight.truncatingRemainder(dividingBy: 1) == 0 {
-            weightInput = "\(Int(newWeight))"
+            weightInput = String(newWeight)
         } else {
             weightInput = String(format: "%.1f", newWeight)
         }
@@ -1122,9 +1187,9 @@ public struct ActiveWorkoutView: View {
         if let set = viewModel.currentSet {
             repsInput = "\(set.reps)"
             if set.prescribedWeight > 0 {
-                weightInput = "\(Int(set.prescribedWeight))"
+                weightInput = String(set.prescribedWeight)
             } else if let completedWeight = viewModel.lastCompletedWeight, completedWeight > 0 {
-                weightInput = "\(Int(completedWeight))"
+                weightInput = String(completedWeight)
             } else {
                 weightInput = ""
             }
@@ -1186,23 +1251,43 @@ public struct ActiveWorkoutView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Skip Rest button
-            Button {
-                viewModel.skipRest()
-            } label: {
-                Text("Skip Rest")
-                    .font(AppTheme.Typography.labelMedium)
-                    .foregroundColor(AppTheme.Accent.gold)
-                    .padding(.horizontal, AppTheme.Spacing.lg)
-                    .padding(.vertical, AppTheme.Spacing.sm)
-                    .background(AppTheme.Background.navy.opacity(0.5))
-                    .cornerRadius(AppTheme.CornerRadius.medium)
+            // Controls row: Full Screen & Skip Rest
+            HStack(spacing: AppTheme.Spacing.md) {
+                Button {
+                    showingFullScreenRestTimer = true
+                    HapticFeedback.light()
+                } label: {
+                    Label("Breathing", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(AppTheme.Typography.labelMedium)
+                        .foregroundColor(AppTheme.Accent.gold)
+                        .padding(.horizontal, AppTheme.Spacing.md)
+                        .padding(.vertical, AppTheme.Spacing.sm)
+                        .background(AppTheme.Background.navy.opacity(0.5))
+                        .cornerRadius(AppTheme.CornerRadius.medium)
+                }
+                .accessibilityLabel("Open full screen rest timer and breathing pacer")
+
+                Button {
+                    viewModel.skipRest()
+                } label: {
+                    Text("Skip Rest")
+                        .font(AppTheme.Typography.labelMedium)
+                        .foregroundColor(AppTheme.Accent.gold)
+                        .padding(.horizontal, AppTheme.Spacing.lg)
+                        .padding(.vertical, AppTheme.Spacing.sm)
+                        .background(AppTheme.Background.navy.opacity(0.5))
+                        .cornerRadius(AppTheme.CornerRadius.medium)
+                }
+                .accessibilityHint("Skip the remaining rest time")
             }
-            .accessibilityHint("Skip the remaining rest time")
         }
         .padding(AppTheme.Spacing.xl)
         .background(AppTheme.Background.navy)
         .cornerRadius(AppTheme.CornerRadius.large)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            showingFullScreenRestTimer = true
+        }
     }
 
     private var restTimerText: String {
@@ -1582,14 +1667,6 @@ public struct ActiveWorkoutView: View {
 
                 // Done button
                 Button {
-                    let event = WorkoutCompletionEvent(
-                        workout: viewModel.workout,
-                        operationDate: viewModel.workout.completedAt ?? viewModel.workout.date
-                    )
-                    NotificationCenter.default.post(name: .workoutCompleted, object: event)
-                    if event.kind == .activeRecovery {
-                        NotificationCenter.default.post(name: .intentionalRecoveryCompleted, object: event)
-                    }
                     dismiss()
                 } label: {
                     Text("Done")

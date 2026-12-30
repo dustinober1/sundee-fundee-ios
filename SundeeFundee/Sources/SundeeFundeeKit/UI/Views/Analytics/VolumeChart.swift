@@ -16,7 +16,7 @@ struct VolumeChart: View {
     var body: some View {
         ArtDecoCard {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
-                Text("Training Volume")
+                Text("Training Volume (lb × reps)")
                     .font(AppTheme.Typography.headlineMedium)
                     .foregroundColor(AppTheme.Text.primary)
 

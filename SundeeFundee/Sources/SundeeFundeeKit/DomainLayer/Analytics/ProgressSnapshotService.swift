@@ -64,7 +64,9 @@ public enum ProgressSnapshotService {
         let bestTrend = grouped.compactMap { exercise, records -> (exercise: String, delta: Double, unit: WeightUnit)? in
             let sorted = records.sorted { $0.date > $1.date }
             guard sorted.count >= 2 else { return nil }
-            return (exercise, sorted[0].weight - sorted[1].weight, sorted[0].unit)
+            let previous = WeightQuantity(value: sorted[1].weight, unit: sorted[1].unit).value(in: sorted[0].unit)
+            let deltaKg = WeightQuantity(value: sorted[0].weight - previous, unit: sorted[0].unit).kilograms
+            return (exercise, deltaKg, .kg)
         }
         .max { lhs, rhs in lhs.delta < rhs.delta }
 
@@ -78,7 +80,10 @@ public enum ProgressSnapshotService {
             )
         }
 
-        if let best = records.max(by: { $0.weight < $1.weight }) {
+        if let best = records.max(by: {
+            WeightQuantity(value: $0.weight, unit: $0.unit).kilograms <
+                WeightQuantity(value: $1.weight, unit: $1.unit).kilograms
+        }) {
             return ProgressSnapshotItem(
                 id: "strongest-trend",
                 title: "Strongest Lift",

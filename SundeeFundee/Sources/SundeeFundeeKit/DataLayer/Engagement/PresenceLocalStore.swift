@@ -113,8 +113,10 @@ private actor PresenceCacheCoordinator {
     func save(
         _ record: DailyPresenceRecord,
         to fileURL: URL,
-        ownerID: String
+        ownerID: String,
+        fence: FileLifecycleFence
     ) throws -> PendingPresenceRecord {
+        try fence.check()
         var envelope = try envelope(from: fileURL, ownerID: ownerID)
         let canonical = record.canonicalizedForPresence()
         envelope.records.upsertPresence(canonical)
@@ -128,8 +130,10 @@ private actor PresenceCacheCoordinator {
     func storeRemote(
         _ records: [DailyPresenceRecord],
         in fileURL: URL,
-        ownerID: String
+        ownerID: String,
+        fence: FileLifecycleFence
     ) throws {
+        try fence.check()
         var envelope = try envelope(from: fileURL, ownerID: ownerID).normalized()
 
         for remoteValue in records {
@@ -154,8 +158,10 @@ private actor PresenceCacheCoordinator {
     func markSynced(
         _ pendingRecord: PendingPresenceRecord,
         in fileURL: URL,
-        ownerID: String
+        ownerID: String,
+        fence: FileLifecycleFence
     ) throws {
+        try fence.check()
         var envelope = try envelope(from: fileURL, ownerID: ownerID).normalized()
         let canonicalID = pendingRecord.record.canonicalizedForPresence().id
         guard envelope.pendingRevisions[canonicalID] == pendingRecord.revision else {
@@ -183,8 +189,10 @@ private actor PresenceCacheCoordinator {
         _ records: [DailyPresenceRecord],
         into fileURL: URL,
         ownerID: String,
-        markPending: Bool
+        markPending: Bool,
+        fence: FileLifecycleFence
     ) throws {
+        try fence.check()
         var envelope = try envelope(from: fileURL, ownerID: ownerID).normalized()
         for value in records {
             let record = value.canonicalizedForPresence()
@@ -208,8 +216,10 @@ private actor PresenceCacheCoordinator {
     func migrateLegacy(
         from legacyURL: URL,
         to destinationURL: URL,
-        ownerID: String
+        ownerID: String,
+        fence: FileLifecycleFence
     ) throws {
+        try fence.check()
         guard FileManager.default.fileExists(atPath: legacyURL.path) else { return }
         let legacy = try PresenceCacheFile.read(from: legacyURL, missingOwnerID: "")
         guard legacy.ownerID.isEmpty else {
@@ -231,6 +241,31 @@ private actor PresenceCacheCoordinator {
 
         try PresenceCacheFile.persist(destination.normalized(), to: destinationURL)
         try FileManager.default.removeItem(at: legacyURL)
+    }
+
+    @discardableResult
+    func freeze(fileURL: URL) throws -> FileLifecycleFence {
+        try FileLifecycleFence(dataURL: fileURL).freeze()
+        return FileLifecycleFence(dataURL: fileURL)
+    }
+
+    func purge(fileURL: URL) throws {
+        try freeze(fileURL: fileURL)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    func reopen(fileURL: URL) throws {
+        try FileLifecycleFence(dataURL: fileURL).reopen()
+    }
+
+    func resumeMigration(previous: FileLifecycleFence, frozen: FileLifecycleFence) throws {
+        try previous.restoreAfterMigrationFailure(frozenBy: frozen)
+    }
+
+    func recoverMigrationPreparation(fileURL: URL) throws {
+        try FileLifecycleFence(dataURL: fileURL).recoverInterruptedMigrationPreparation()
     }
 
     private func envelope(from fileURL: URL, ownerID: String) throws -> PresenceCacheEnvelope {
@@ -284,17 +319,24 @@ private enum PresenceCacheFile {
 public actor PresenceLocalStore: PresenceLocalStoring {
     public let ownerID: String
     private let fileURL: URL
+    private let lifecycleFence: FileLifecycleFence
+    private var migrationFreeze: FileLifecycleFence?
 
     public init(
         ownerID: String,
         baseDirectoryURL: URL? = nil
     ) {
         self.ownerID = ownerID
+        fileURL = Self.storageURL(ownerID: ownerID, baseDirectoryURL: baseDirectoryURL)
+        lifecycleFence = FileLifecycleFence(dataURL: fileURL)
+    }
+
+    private static func storageURL(ownerID: String, baseDirectoryURL: URL? = nil) -> URL {
         let baseURL = baseDirectoryURL ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SundeeFundee", isDirectory: true)
             .appendingPathComponent("Presence", isDirectory: true)
-        fileURL = baseURL
+        return baseURL
             .appendingPathComponent(Self.namespace(for: ownerID), isDirectory: true)
             .appendingPathComponent("daily-presence.json")
     }
@@ -302,6 +344,45 @@ public actor PresenceLocalStore: PresenceLocalStoring {
     public init(fileURL: URL, ownerID: String) {
         self.ownerID = ownerID
         self.fileURL = fileURL
+        lifecycleFence = FileLifecycleFence(dataURL: fileURL)
+    }
+
+    public func freezeWrites() async throws {
+        migrationFreeze = try await PresenceCacheCoordinator.shared.freeze(fileURL: fileURL)
+    }
+
+    func resumeWritesAfterMigrationFailure() async throws {
+        guard let frozen = migrationFreeze else { return }
+        try await PresenceCacheCoordinator.shared.resumeMigration(previous: lifecycleFence, frozen: frozen)
+        migrationFreeze = nil
+    }
+
+    public func purge() async throws {
+        try await PresenceCacheCoordinator.shared.purge(fileURL: fileURL)
+    }
+
+    public static func reopenForNewSession(ownerID: String) async throws {
+        try await reopenForNewSession(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Reopens an account's durable presence fence after a verified,
+    /// non-deleting session activation. `storageRoot` mirrors the
+    /// freeze/recovery seams for isolated tests; nil keeps the default
+    /// application-support path.
+    public static func reopenForNewSession(ownerID: String, storageRoot: URL?) async throws {
+        try await PresenceCacheCoordinator.shared.reopen(
+            fileURL: storageURL(ownerID: ownerID, baseDirectoryURL: storageRoot))
+    }
+
+    static func recoverInterruptedMigrationPreparation(ownerID: String) async throws {
+        try await recoverInterruptedMigrationPreparation(ownerID: ownerID, storageRoot: nil)
+    }
+
+    /// Recover a frozen pre-migration fence for `ownerID` under `storageRoot`
+    /// (nil uses the default production path).
+    static func recoverInterruptedMigrationPreparation(ownerID: String, storageRoot: URL?) async throws {
+        try await PresenceCacheCoordinator.shared.recoverMigrationPreparation(
+            fileURL: storageURL(ownerID: ownerID, baseDirectoryURL: storageRoot))
     }
 
     public func load(ownerID: String) async throws -> [DailyPresenceRecord] {
@@ -321,7 +402,8 @@ public actor PresenceLocalStore: PresenceLocalStoring {
         return try await PresenceCacheCoordinator.shared.save(
             record,
             to: fileURL,
-            ownerID: ownerID
+            ownerID: ownerID,
+            fence: lifecycleFence
         )
     }
 
@@ -333,7 +415,8 @@ public actor PresenceLocalStore: PresenceLocalStoring {
         try await PresenceCacheCoordinator.shared.storeRemote(
             records,
             in: fileURL,
-            ownerID: ownerID
+            ownerID: ownerID,
+            fence: lifecycleFence
         )
     }
 
@@ -345,7 +428,8 @@ public actor PresenceLocalStore: PresenceLocalStoring {
         try await PresenceCacheCoordinator.shared.markSynced(
             pendingRecord,
             in: fileURL,
-            ownerID: ownerID
+            ownerID: ownerID,
+            fence: lifecycleFence
         )
     }
 
@@ -367,7 +451,8 @@ public actor PresenceLocalStore: PresenceLocalStoring {
             records,
             into: fileURL,
             ownerID: ownerID,
-            markPending: markPending
+            markPending: markPending,
+            fence: lifecycleFence
         )
     }
 
@@ -389,7 +474,8 @@ public actor PresenceLocalStore: PresenceLocalStoring {
         try await PresenceCacheCoordinator.shared.migrateLegacy(
             from: legacyURL,
             to: fileURL,
-            ownerID: ownerID
+            ownerID: ownerID,
+            fence: lifecycleFence
         )
     }
 

@@ -61,7 +61,8 @@ public enum StarterWorkoutBuilder {
             exercises: exercises,
             notes: context.cycleTrackingEnabled
                 ? "Starter workout built from onboarding preferences with cycle-aware training enabled."
-                : "Starter workout built from onboarding preferences."
+                : "Starter workout built from onboarding preferences.",
+            weightUnit: context.weightUnit
         )
     }
 

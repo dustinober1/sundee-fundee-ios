@@ -20,6 +20,10 @@ public class ExportViewModel: ObservableObject {
     /// Category-level record counts for summary display.
     @Published public var categoryCounts: [String: Int] = [:]
 
+    /// Lifecycle-registry sections and fetch states shown before an export is
+    /// generated, including explicit partial-export warnings.
+    @Published public var exportSections: [ExportRecordSection] = []
+
     /// Error message to display if export fails.
     @Published public var errorMessage: String?
 
@@ -41,13 +45,24 @@ public class ExportViewModel: ObservableObject {
     // MARK: - Dependencies
 
     private let service: DataExportService
+    private let snapshotSessionToken = SharedSnapshotStore.sessionToken
 
     // MARK: - Initialization
 
     public init(
-        dataClient: DataClientProtocol = DataClientFactory.shared.client
+        dataClient: DataClientProtocol? = nil
     ) {
-        self.service = DataExportService(dataClient: dataClient)
+        if let dataClient {
+            self.service = DataExportService(dataClient: dataClient)
+        } else {
+            let session = DataClientFactory.shared.session
+            self.service = DataExportService(
+                dataClient: session.client,
+                workoutSessionStore: WorkoutSessionStore.production(ownerID: session.ownerID),
+                presenceStore: PresenceLocalStore(ownerID: session.ownerID),
+                ownerID: session.ownerID
+            )
+        }
     }
 
     /// Initializer accepting a pre-built service (for testing).
@@ -66,8 +81,13 @@ public class ExportViewModel: ObservableObject {
 
         do {
             let data = await service.exportAll()
+            guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+                isExporting = false
+                return
+            }
             exportedData = data
             categoryCounts = data.categoryCounts
+            exportSections = data.exportSections
         }
 
         isExporting = false
@@ -82,10 +102,26 @@ public class ExportViewModel: ObservableObject {
 
         do {
             let data = await service.exportAll()
+            guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+                isExporting = false
+                return
+            }
             categoryCounts = data.categoryCounts
+            exportSections = data.exportSections
         }
 
         isExporting = false
+    }
+
+    /// Retries the complete registry read so failed sections are reconciled
+    /// against a fresh point-in-time snapshot.
+    public func retryFailedSections() async {
+        guard exportSections.contains(where: { $0.status == .failed }) else { return }
+        await loadExportData()
+    }
+
+    public var failedSectionCount: Int {
+        exportSections.filter { $0.status == .failed }.count
     }
 
     /// Encodes the current `exportedData` to JSON and writes it to a temporary file.
@@ -93,6 +129,11 @@ public class ExportViewModel: ObservableObject {
     /// - Returns: The file URL of the written JSON, or `nil` if no data is available
     ///   or encoding/writing fails.
     public func generateJSONFile() -> URL? {
+        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+            errorMessage = "Your account changed. Reopen Export My Data and try again."
+            exportedData = nil
+            return nil
+        }
         guard let data = exportedData else { return nil }
 
         do {
@@ -127,6 +168,10 @@ public class ExportViewModel: ObservableObject {
         defer { isGeneratingReport = false }
 
         let data = await service.exportAll()
+        guard snapshotSessionToken == SharedSnapshotStore.sessionToken else {
+            errorMessage = "Your account changed. Reopen Export My Data and try again."
+            return nil
+        }
         exportedData = data
         categoryCounts = data.categoryCounts
 

@@ -236,6 +236,43 @@ public struct SettingsView: View {
                     Link("Privacy Policy", destination: SettingsLinks.privacy)
                     Link("Terms of Service", destination: SettingsLinks.terms)
 
+                    if let stage = authViewModel.guestMigrationStage {
+                        Label(stage.rawValue, systemImage: "arrow.triangle.2.circlepath")
+                            .font(AppTheme.Typography.bodySmall)
+                            .foregroundColor(AppTheme.Text.secondary)
+                    }
+                    if let failure = authViewModel.guestMigrationFailure {
+                        Text("Guest recovery stopped: \(failure.stage.rawValue)"
+                             + (failure.category.map { " — \($0)" } ?? ""))
+                            .font(AppTheme.Typography.bodySmall)
+                            .foregroundColor(AppTheme.Semantic.error)
+                    }
+                    if authViewModel.canRetryGuestMigration {
+                        Button("Retry Guest Data Recovery") {
+                            Task { await authViewModel.retryGuestMigration() }
+                        }
+                        .foregroundColor(AppTheme.Text.primary)
+                        .accessibilityHint("Verify and finish copying to the original Apple account without removing recovery data")
+                    }
+                    if let result = authViewModel.guestMigrationResult {
+                        VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
+                            Text("Guest data verified: \(result.totalCount) records")
+                                .font(AppTheme.Typography.bodySmall)
+                            ForEach(result.recordsMigratedByType.keys.sorted(), id: \.self) { id in
+                                let name = RecordLifecycleRegistry.descriptors.first { $0.id == id }?.displayName
+                                    ?? RecordLifecycleRegistry.localSurfaces.first { $0.id == id }?.name
+                                    ?? id
+                                Text("\(name): \(result.recordsMigratedByType[id, default: 0])")
+                                    .font(AppTheme.Typography.bodySmall)
+                            }
+                            if result.presencesMigrated > 0 {
+                                Text("Local daily presence: \(result.presencesMigrated)")
+                                    .font(AppTheme.Typography.bodySmall)
+                            }
+                        }
+                        .foregroundColor(AppTheme.Text.secondary)
+                    }
+
                     if authViewModel.isGuest {
                         Button {
                             Task {
@@ -254,6 +291,7 @@ public struct SettingsView: View {
                             authViewModel.signOut()
                         }
                         .foregroundColor(AppTheme.Text.primary)
+                        .disabled(authViewModel.isLoading)
                         .accessibilityHint("Sign out of your account")
                     }
 
@@ -261,6 +299,7 @@ public struct SettingsView: View {
                         showingDeleteConfirmation = true
                     }
                     .foregroundColor(AppTheme.Semantic.error)
+                    .disabled(authViewModel.isLoading)
                     .accessibilityHint("Permanently delete all data. This cannot be undone.")
                 }
             }

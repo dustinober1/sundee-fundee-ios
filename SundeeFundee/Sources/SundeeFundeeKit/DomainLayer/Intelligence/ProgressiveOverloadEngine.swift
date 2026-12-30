@@ -70,7 +70,7 @@ public enum ProgressiveOverloadEngine {
         unit: WeightUnit = .lbs,
         primaryGoal: String? = nil
     ) -> ProgressiveOverloadResult? {
-        let matchingWorkouts = workouts
+        let matchingWorkouts = workouts.compactMap { $0.converted(to: unit) }
             .filter { workout in
                 workout.isComplete && workout.exercises.contains {
                     $0.name.caseInsensitiveCompare(exerciseName) == .orderedSame

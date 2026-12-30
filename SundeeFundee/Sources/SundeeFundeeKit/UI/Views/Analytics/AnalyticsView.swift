@@ -201,23 +201,38 @@ public struct AnalyticsView: View {
     private func cycleInsightsCard(_ insights: [CycleAwareProgressInsight]) -> some View {
         ArtDecoCard {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
-                Text("Cycle-Aware Insights")
-                    .font(AppTheme.Typography.headlineMedium)
-                    .foregroundColor(AppTheme.Text.primary)
+                HStack {
+                    Image(systemName: "sparkles")
+                        .foregroundColor(AppTheme.Accent.gold)
+                    Text("Cycle-Aware Insights")
+                        .font(AppTheme.Typography.headlineMedium)
+                        .foregroundColor(AppTheme.Text.primary)
+                }
 
                 ForEach(insights.prefix(3)) { insight in
                     VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
-                        Text(insight.title)
-                            .font(AppTheme.Typography.labelMedium)
-                            .foregroundColor(AppTheme.Accent.gold)
-                        Text(insight.value)
-                            .font(AppTheme.Typography.bodyMedium)
-                            .foregroundColor(AppTheme.Text.primary)
+                        HStack {
+                            Text(insight.title)
+                                .font(AppTheme.Typography.labelMedium)
+                                .foregroundColor(AppTheme.Accent.gold)
+                            Spacer()
+                            Text(insight.value)
+                                .font(AppTheme.Typography.labelSmall)
+                                .padding(.horizontal, AppTheme.Spacing.sm)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.Accent.goldLight)
+                                .foregroundColor(AppTheme.Text.primary)
+                                .cornerRadius(AppTheme.CornerRadius.small)
+                        }
+
                         Text(insight.subtitle)
                             .font(AppTheme.Typography.bodySmall)
                             .foregroundColor(AppTheme.Text.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(AppTheme.Spacing.sm)
+                    .background(AppTheme.Background.cream.opacity(0.45))
+                    .cornerRadius(AppTheme.CornerRadius.small)
                 }
             }
         }

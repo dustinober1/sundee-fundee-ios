@@ -22,6 +22,10 @@ struct NewWorkoutView: View {
             ScrollView {
                 VStack(spacing: AppTheme.Spacing.lg) {
                     // Coach Plan option
+                    Picker("Load unit", selection: $viewModel.weightUnit) {
+                        Text("Pounds").tag(WeightUnit.lbs)
+                        Text("Kilograms").tag(WeightUnit.kg)
+                    }
                     Button {
                         pendingCloseAfterAIDismiss = false
                         showingAIWorkout = true
@@ -325,7 +329,7 @@ struct NewWorkoutView: View {
 
                         HStack {
                             TextField("0", text: Binding(
-                                get: { config.weight > 0 ? "\(Int(config.weight))" : "" },
+                                get: { config.weight > 0 ? String(config.weight) : "" },
                                 set: { viewModel.setWeight(at: index, value: Double($0) ?? 0) }
                             ))
                             #if os(iOS)
@@ -338,7 +342,7 @@ struct NewWorkoutView: View {
                             .background(AppTheme.Background.cream.opacity(0.5))
                             .cornerRadius(AppTheme.CornerRadius.small)
 
-                            Text("lb")
+                            Text(viewModel.weightUnit.rawValue)
                                 .font(AppTheme.Typography.labelMedium)
                                 .foregroundColor(AppTheme.Text.secondary)
                         }

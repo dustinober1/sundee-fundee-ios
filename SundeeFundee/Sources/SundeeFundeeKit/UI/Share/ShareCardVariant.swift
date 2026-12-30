@@ -33,9 +33,9 @@ public struct ShareSummary: Sendable, Equatable {
         self.init(
             title: workout.name,
             exerciseCount: workout.exercises.count,
-            totalVolume: workout.totalVolume,
+            totalVolume: workout.totalVolume(in: weightUnit == "kg" ? .kg : .lbs) ?? 0,
             durationMinutes: workout.duration,
-            weightUnit: weightUnit
+            weightUnit: workout.weightUnit == nil ? "unit unconfirmed" : weightUnit
         )
     }
 }

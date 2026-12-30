@@ -31,7 +31,8 @@ private func makeWorkout(
             reps: 1,
             prescribedWeight: volume,
             type: .fixed,
-            completedWeight: volume
+            completedWeight: volume,
+            isComplete: completedAt != nil
         )]
     } else {
         sets = []

@@ -21,7 +21,7 @@ struct StrengthProgressionChart: View {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.md) {
                 // Section header with exercise picker
                 HStack {
-                    Text("Strength Progression")
+                    Text("Strength Progression (lb)")
                         .font(AppTheme.Typography.headlineMedium)
                         .foregroundColor(AppTheme.Text.primary)
 
@@ -77,7 +77,7 @@ struct StrengthProgressionChart: View {
         Chart(data) { point in
             LineMark(
                 x: .value("Date", point.date),
-                y: .value("Weight", point.weight)
+                y: .value("Weight (lb)", WeightQuantity(value: point.weight, unit: point.unit).value(in: .lbs))
             )
             .foregroundStyle(AppTheme.Background.navy)
             .lineStyle(StrokeStyle(lineWidth: 2))

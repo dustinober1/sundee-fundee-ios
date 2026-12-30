@@ -5,6 +5,14 @@ import SwiftUI
 @available(iOS 18.0, macOS 15.0, watchOS 11.0, *)
 @MainActor
 class NewWorkoutViewModel: ObservableObject {
+    @Published var weightUnit: WeightUnit = .lbs {
+        didSet {
+            guard oldValue != weightUnit else { return }
+            for index in exercises.indices {
+                exercises[index].weight = WeightQuantity(value: exercises[index].weight, unit: oldValue).value(in: weightUnit)
+            }
+        }
+    }
     @Published var workoutName: String = ""
     @Published var exercises: [ExerciseConfig] = []
     @Published var notes: String = ""
@@ -131,7 +139,8 @@ class NewWorkoutViewModel: ObservableObject {
                     grouping: grouping
                 )
             },
-            notes: notes.isEmpty ? nil : notes
+            notes: notes.isEmpty ? nil : notes,
+            weightUnit: weightUnit
         )
 
         do {

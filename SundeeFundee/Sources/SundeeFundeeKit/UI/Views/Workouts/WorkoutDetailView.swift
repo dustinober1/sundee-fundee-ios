@@ -230,7 +230,7 @@ public struct WorkoutDetailView: View {
                     )
 
                     StatCard(
-                        value: formatVolume(workout.totalVolume),
+                        value: "\(formatVolume(workout.totalVolume)) \(workout.weightUnit?.rawValue ?? "unit unconfirmed") × reps",
                         label: "Volume"
                     )
                 }
@@ -350,7 +350,7 @@ public struct WorkoutDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .onTapGesture {
                             editRepsInput = "\(set.actualReps ?? set.reps)"
-                            editWeightInput = "\(Int(set.completedWeight ?? set.prescribedWeight))"
+                            editWeightInput = String(set.completedWeight ?? set.prescribedWeight)
                             editingSetKey = setKey
                         }
                 } else {
@@ -367,7 +367,7 @@ public struct WorkoutDetailView: View {
                         }
                     } else {
                         editRepsInput = "\(set.reps)"
-                        editWeightInput = set.prescribedWeight > 0 ? "\(Int(set.prescribedWeight))" : ""
+                        editWeightInput = set.prescribedWeight > 0 ? String(set.prescribedWeight) : ""
                         editingSetKey = setKey
                     }
                 } label: {
@@ -495,7 +495,7 @@ public struct WorkoutDetailView: View {
     }
 
     private func weightDisplay(_ weight: Double, isBodyweight: Bool, percentage: Double? = nil) -> String {
-        if weight > 0 { return "\(Int(weight)) lb" }
+        if weight > 0 { return "\(weight.formatted()) \(viewModel.workout?.weightUnit?.rawValue ?? "unit unconfirmed")" }
         if isBodyweight { return "BW" }
         if let pct = percentage { return "\(Int(pct * 100))%" }
         return "--"
@@ -505,7 +505,7 @@ public struct WorkoutDetailView: View {
         let weight = set.completedWeight ?? set.prescribedWeight
         let reps = set.actualReps ?? set.reps
         if isBodyweight { return "\(reps) reps" }
-        if weight > 0 { return "\(Int(weight)) \u{00D7} \(reps)" }
+        if weight > 0 { return "\(weight.formatted()) \(viewModel.workout?.weightUnit?.rawValue ?? "unit unconfirmed") \u{00D7} \(reps)" }
         return "\(reps) reps"
     }
 
@@ -536,14 +536,18 @@ class WorkoutDetailViewModel: ObservableObject {
     private let workoutId: String
     private let dataClient: DataClientProtocol
     private let healthClient: HealthClientProtocol
+    private let sourceSession: DataClientFactory.Session?
 
     init(
         workoutId: String,
-        dataClient: DataClientProtocol = DataClientFactory.shared.client,
+        dataClient: DataClientProtocol? = nil,
         healthClient: HealthClientProtocol = HealthClientFactory.shared.client
     ) {
         self.workoutId = workoutId
-        self.dataClient = dataClient
+        let session = dataClient == nil ? DataClientFactory.shared.session : nil
+        sourceSession = session
+        guard let client = dataClient ?? session?.client else { preconditionFailure("Missing data client") }
+        self.dataClient = client
         self.healthClient = healthClient
     }
 
@@ -552,12 +556,15 @@ class WorkoutDetailViewModel: ObservableObject {
     /// so CloudKit index lag can't produce a "not found" result.
     init(
         workout: Workout,
-        dataClient: DataClientProtocol = DataClientFactory.shared.client,
+        dataClient: DataClientProtocol? = nil,
         healthClient: HealthClientProtocol = HealthClientFactory.shared.client
     ) {
         self.workoutId = workout.id
         self.workout = workout
-        self.dataClient = dataClient
+        let session = dataClient == nil ? DataClientFactory.shared.session : nil
+        sourceSession = session
+        guard let client = dataClient ?? session?.client else { preconditionFailure("Missing data client") }
+        self.dataClient = client
         self.healthClient = healthClient
     }
 
@@ -635,47 +642,14 @@ class WorkoutDetailViewModel: ObservableObject {
     }
 
     func completeWorkout() async {
-        guard var workout = workout else { return }
-
-        for i in workout.exercises.indices {
-            for j in workout.exercises[i].targetSets.indices {
-                var set = workout.exercises[i].targetSets[j]
-                if !set.isComplete {
-                    set.isComplete = true
-                    if set.completedWeight == nil, set.prescribedWeight > 0 {
-                        set.completedWeight = set.prescribedWeight
-                    }
-                    if set.actualReps == nil {
-                        set.actualReps = set.reps
-                    }
-                    workout.exercises[i].targetSets[j] = set
-                }
-            }
-        }
-
-        workout.completedAt = Date()
-        self.workout = workout
-
-        do {
-            try await dataClient.save(workout, recordType: "Workout")
-
-            // Record volume toward lifetime challenges
-            let challengeService = ChallengeService(dataClient: dataClient)
-            _ = try await challengeService.recordWorkoutVolume(workout)
-
-            // Notify other views to refresh
-            await MainActor.run {
-                let event = WorkoutCompletionEvent(
-                    workout: workout,
-                    operationDate: workout.completedAt ?? workout.date
-                )
-                NotificationCenter.default.post(name: .workoutCompleted, object: event)
-                if event.kind == .activeRecovery {
-                    NotificationCenter.default.post(name: .intentionalRecoveryCompleted, object: event)
-                }
-            }
-        } catch {
-            errorMessage = "We couldn't complete that workout. Check your connection and try again."
+        guard let workout, workout.completedAt == nil else { return }
+        let session = ActiveWorkoutSessionViewModel(
+            workout: workout, dataClient: dataClient, healthClient: healthClient, session: sourceSession)
+        await session.finishWorkout()
+        self.workout = session.workout
+        errorMessage = session.errorMessage
+        if session.needsWeightUnitConfirmation {
+            errorMessage = "Open this workout as an active session and confirm its original weight unit before finishing."
         }
     }
 
@@ -729,7 +703,8 @@ class WorkoutDetailViewModel: ObservableObject {
                 )
             },
             notes: original.notes,
-            kind: original.kind
+            kind: original.kind,
+            weightUnit: original.weightUnit
         )
 
         do {
@@ -741,7 +716,8 @@ class WorkoutDetailViewModel: ObservableObject {
         return ActiveWorkoutSessionViewModel(
             workout: newWorkout,
             dataClient: dataClient,
-            healthClient: healthClient
+            healthClient: healthClient,
+            session: sourceSession
         )
     }
 
@@ -768,7 +744,7 @@ class WorkoutDetailViewModel: ObservableObject {
     func detectPersonalRecords() async {
         do {
             let records: [OneRepMaxRecord] = try await dataClient.fetchAll(recordType: "OneRepMaxRecord")
-            guard let workout = workout else { return }
+            guard let workout = workout, let unit = workout.weightUnit else { return }
             var prs: Set<String> = []
             for exercise in workout.exercises {
                 let maxCompletedWeight = exercise.targetSets
@@ -777,9 +753,13 @@ class WorkoutDetailViewModel: ObservableObject {
                 guard maxCompletedWeight > 0 else { continue }
                 let previousRecord = records
                     .filter { $0.exerciseName == exercise.name }
-                    .max { $0.weight < $1.weight }
+                    .max {
+                        WeightQuantity(value: $0.weight, unit: $0.unit).kilograms <
+                            WeightQuantity(value: $1.weight, unit: $1.unit).kilograms
+                    }
                 if let previous = previousRecord {
-                    if maxCompletedWeight > previous.weight {
+                    if WeightQuantity(value: maxCompletedWeight, unit: unit).kilograms >
+                        WeightQuantity(value: previous.weight, unit: previous.unit).kilograms {
                         prs.insert(exercise.name)
                     }
                 }

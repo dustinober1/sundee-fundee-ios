@@ -41,12 +41,16 @@ class WorkoutsListViewModel: ObservableObject {
 
     private let dataClient: DataClientProtocol
     private let healthClient: HealthClientProtocol
+    private let sourceSession: DataClientFactory.Session?
 
     init(
-        dataClient: DataClientProtocol = DataClientFactory.shared.client,
+        dataClient: DataClientProtocol? = nil,
         healthClient: HealthClientProtocol = HealthClientFactory.shared.client
     ) {
-        self.dataClient = dataClient
+        let session = dataClient == nil ? DataClientFactory.shared.session : nil
+        sourceSession = session
+        guard let client = dataClient ?? session?.client else { preconditionFailure("Missing data client") }
+        self.dataClient = client
         self.healthClient = healthClient
     }
 
@@ -174,14 +178,16 @@ class WorkoutsListViewModel: ObservableObject {
                     )
                 },
                 notes: original.notes,
-                kind: original.kind
+                kind: original.kind,
+                weightUnit: original.weightUnit
             )
 
             try await dataClient.save(newWorkout, recordType: "Workout")
             return ActiveWorkoutSessionViewModel(
                 workout: newWorkout,
                 dataClient: dataClient,
-                healthClient: healthClient
+                healthClient: healthClient,
+                session: sourceSession
             )
         } catch {
             errorMessage = "We couldn't restart that workout. Open it again and try once more."

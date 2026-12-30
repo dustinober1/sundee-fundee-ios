@@ -26,6 +26,22 @@ final class PlateauDetectorTests: XCTestCase {
         weight: Double,
         daysAgo: Int
     ) -> Workout {
+        makeWorkout(
+            exerciseName: exerciseName,
+            sets: sets,
+            reps: reps,
+            weight: weight,
+            date: Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date())!
+        )
+    }
+
+    private func makeWorkout(
+        exerciseName: String,
+        sets: Int,
+        reps: Int,
+        weight: Double,
+        date: Date
+    ) -> Workout {
         let exerciseSets = (0..<sets).map { _ in
             ExerciseSet(
                 reps: reps,
@@ -44,10 +60,10 @@ final class PlateauDetectorTests: XCTestCase {
             targetSets: exerciseSets
         )
         return Workout(
-            date: Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date())!,
+            date: date,
             name: "Workout",
             exercises: [exercise],
-            completedAt: Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date())!
+            completedAt: date
         )
     }
 
@@ -177,6 +193,44 @@ final class PlateauDetectorTests: XCTestCase {
         }
         let alerts = PlateauDetector.detectVolumePlateaus(from: workouts)
         XCTAssertTrue(alerts.isEmpty, "Rising volume should not trigger an alert")
+    }
+
+    func testDetectVolumePlateaus_RisingVolumeAcrossNewYear_NoAlert() {
+        // Dec 27-31, 2026 belongs to week 1, so a calendar-year key would file
+        // it as week 1 of 2026 and sort it before the earlier December weeks.
+        let days = [(2026, 12, 8), (2026, 12, 15), (2026, 12, 22), (2026, 12, 29)]
+        let workouts = days.enumerated().map { week, day in
+            makeWorkout(
+                exerciseName: "Back Squat",
+                sets: 4 + week, reps: 8, weight: 200,
+                date: makeDate(year: day.0, month: day.1, day: day.2)
+            )
+        }
+        let alerts = PlateauDetector.detectVolumePlateaus(
+            from: workouts,
+            now: makeDate(year: 2026, month: 12, day: 30),
+            calendar: DateFixtures.utcCalendar
+        )
+        XCTAssertTrue(alerts.isEmpty, "Rising volume across New Year should not trigger an alert")
+    }
+
+    func testDetectVolumePlateaus_WeekSpanningNewYear_CountsAsOneWeek() {
+        // Tuesday Dec 29 and Saturday Jan 2 share a week. Split apart, the
+        // smaller second session would look like a volume drop.
+        let workouts = [
+            makeWorkout(exerciseName: "Back Squat", sets: 4, reps: 8, weight: 200,
+                        date: makeDate(year: 2026, month: 12, day: 22)),
+            makeWorkout(exerciseName: "Back Squat", sets: 4, reps: 8, weight: 200,
+                        date: makeDate(year: 2026, month: 12, day: 29)),
+            makeWorkout(exerciseName: "Back Squat", sets: 2, reps: 8, weight: 200,
+                        date: makeDate(year: 2027, month: 1, day: 2))
+        ]
+        let alerts = PlateauDetector.detectVolumePlateaus(
+            from: workouts,
+            now: makeDate(year: 2027, month: 1, day: 3),
+            calendar: DateFixtures.utcCalendar
+        )
+        XCTAssertTrue(alerts.isEmpty, "One week spanning New Year should be totalled together")
     }
 
     // MARK: - Rate of Progress Detection

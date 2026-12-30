@@ -633,6 +633,18 @@ struct ProgramDetailView: View {
             }
         }
         #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                ShareLink(
+                    item: URL(string: "https://sundeefundee.com/programs/\(program.id)")!,
+                    subject: Text(program.name),
+                    message: Text("Check out the \(program.name) training program on Sundee Fundee!")
+                ) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Share program")
+            }
+        }
     }
 
     // MARK: - Program Header

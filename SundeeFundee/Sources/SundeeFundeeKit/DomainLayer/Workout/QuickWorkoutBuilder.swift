@@ -118,7 +118,8 @@ public enum QuickWorkoutBuilder {
                 exercises: exercises,
                 notes: reasons.joined(separator: " "),
                 duration: max(timeLimit, estimatedMinutes),
-                kind: request.workoutKind
+                kind: request.workoutKind,
+                weightUnit: .kg
             ),
             estimatedMinutes: estimatedMinutes,
             reasons: reasons
@@ -313,7 +314,10 @@ public enum QuickWorkoutBuilder {
            let matched = request.exerciseMaxes.first(where: { $0.name.caseInsensitiveCompare(plan.candidate.name) == .orderedSame }) {
             let pct = defaultPercentage(reps: repCount)
             let eMult = energyMultiplier(request.energyLevel)
-            weight = roundToNearest(matched.weightKg * pct * eMult * request.cycleMultiplier * request.recoveryMultiplier, increment: 5)
+            weight = calculatePrescribedWeight(
+                max: matched.weightKg, reps: repCount, overridePercentage: pct,
+                energyMultiplier: eMult, cycleMultiplier: request.cycleMultiplier,
+                recoveryMultiplier: request.recoveryMultiplier, unit: .kg)
         } else {
             weight = 0
         }

@@ -37,7 +37,8 @@ public enum StartingWeightCalibrationService {
         experienceLevel: ExperienceLevel,
         unit: WeightUnit = .lbs,
         recentWorkouts: [Workout] = [],
-        effortLogs: [WorkoutEffortLog] = []
+        effortLogs: [WorkoutEffortLog] = [],
+        increment: WeightIncrement? = nil
     ) -> [StartingWeightSuggestion] {
         workout.exercises.map {
             suggestion(
@@ -46,7 +47,8 @@ public enum StartingWeightCalibrationService {
                 experienceLevel: experienceLevel,
                 unit: unit,
                 recentWorkouts: recentWorkouts,
-                effortLogs: effortLogs
+                effortLogs: effortLogs,
+                increment: increment
             )
         }
     }
@@ -57,7 +59,8 @@ public enum StartingWeightCalibrationService {
         experienceLevel: ExperienceLevel,
         unit: WeightUnit = .lbs,
         recentWorkouts: [Workout] = [],
-        effortLogs: [WorkoutEffortLog] = []
+        effortLogs: [WorkoutEffortLog] = [],
+        increment: WeightIncrement? = nil
     ) -> StartingWeightSuggestion {
         if exercise.bodyweight > 0 || isBodyweightExercise(exercise.name) {
             return StartingWeightSuggestion(
@@ -96,20 +99,27 @@ public enum StartingWeightCalibrationService {
             if let maybeMax {
                 let reps = exercise.targetSets.first?.reps ?? 5
                 let percentage = recommendedPercentage(for: reps, experienceLevel: experienceLevel)
-                base = maybeMax.weight * percentage
+                base = WeightQuantity(value: maybeMax.weight, unit: maybeMax.unit)
+                    .scaled(by: percentage).value(in: unit)
                 baseConfidence = 0.85
                 reason = "Based on your latest \(exercise.name) max and target reps."
             } else {
-                base = defaultStarterWeight(for: experienceLevel, category: exercise.category)
+                base = WeightQuantity(
+                    value: defaultStarterWeight(for: experienceLevel, category: exercise.category),
+                    unit: .lbs
+                ).value(in: unit)
                 baseConfidence = 0.45
                 reason = "No max found. Starting with a conservative entry weight."
             }
             isOverload = false
         }
 
+        let rounding = increment ?? .standard(for: unit)
+        let rounded = WeightQuantity(value: base, unit: unit)
+            .roundedValue(in: rounding.unit, increment: rounding.value)
         return StartingWeightSuggestion(
             exerciseName: exercise.name,
-            suggestedWeight: isOverload ? base : roundToNearestFive(base),
+            suggestedWeight: isOverload ? base : WeightQuantity(value: rounded, unit: rounding.unit).value(in: unit),
             unit: unit,
             confidence: baseConfidence,
             reason: reason,
@@ -143,6 +153,7 @@ public enum StartingWeightCalibrationService {
         }
     }
 
+    /// Legacy starter baseline in pounds. Convert explicitly before display.
     public static func defaultStarterWeight(
         for experienceLevel: ExperienceLevel,
         category: ExerciseCategory
@@ -167,10 +178,6 @@ public enum StartingWeightCalibrationService {
         case (.advanced, .warmup), (.advanced, .cooldown):
             return 0
         }
-    }
-
-    private static func roundToNearestFive(_ value: Double) -> Double {
-        (value / 5.0).rounded() * 5.0
     }
 
     private static func isBodyweightExercise(_ exerciseName: String) -> Bool {

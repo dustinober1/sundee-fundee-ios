@@ -8,6 +8,7 @@ import SwiftUI
 public struct OnboardingView: View {
     @StateObject private var viewModel = OnboardingViewModel()
     @State private var showingCycleEducation = false
+    @State private var showingCalibrationSheet = false
     let onComplete: () -> Void
     let onStartFirstWorkout: ((Workout) -> Void)?
 
@@ -38,6 +39,17 @@ public struct OnboardingView: View {
         .artDecoBackground()
         .sheet(isPresented: $showingCycleEducation) {
             CyclePhaseEducationView()
+        }
+        .sheet(isPresented: $showingCalibrationSheet) {
+            StartingWeightCalibrationSheet(
+                suggestions: viewModel.startingWeightSuggestions(),
+                onApplyAll: {
+                    viewModel.hasCustomCalibratedWeights = true
+                },
+                onSkip: {
+                    // Keep default starter weights
+                }
+            )
         }
         .task {
             await viewModel.trackOnboardingStarted()
@@ -218,6 +230,29 @@ public struct OnboardingView: View {
                     }
                 }
 
+                ArtDecoCard {
+                    VStack(alignment: .leading, spacing: AppTheme.Spacing.sm) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
+                                Text("Starting Weights")
+                                    .font(AppTheme.Typography.headlineMedium)
+                                    .foregroundColor(AppTheme.Text.primary)
+
+                                Text(viewModel.hasCustomCalibratedWeights ? "Calibrated for your goals & experience" : "Personalize starting weights before workout")
+                                    .font(AppTheme.Typography.bodySmall)
+                                    .foregroundColor(AppTheme.Text.secondary)
+                            }
+
+                            Spacer()
+
+                            Button(viewModel.hasCustomCalibratedWeights ? "Adjust" : "Calibrate") {
+                                showingCalibrationSheet = true
+                            }
+                            .artDecoButton(style: viewModel.hasCustomCalibratedWeights ? .secondary : .accent)
+                        }
+                    }
+                }
+
                 Text("You can connect Health, cycle setup, reminders, and photo sharing when they become useful.")
                     .font(AppTheme.Typography.bodySmall)
                     .foregroundColor(AppTheme.Text.secondary)
@@ -333,12 +368,35 @@ class OnboardingViewModel: ObservableObject {
     @Published var weightUnit: WeightUnit = .lbs
     @Published var cycleTrackingEnabled: Bool = false
     @Published var defaultEquipment: EquipmentAccess = .fullGym
+    @Published var hasCustomCalibratedWeights: Bool = false
     let totalSteps = 2
 
     private let dataClient: DataClientProtocol
 
     init(dataClient: DataClientProtocol = DataClientFactory.shared.client) {
         self.dataClient = dataClient
+    }
+
+    func startingWeightSuggestions() -> [StartingWeightSuggestion] {
+        let starter = buildBaseStarterWorkout()
+        return StartingWeightCalibrationService.suggestions(
+            for: starter,
+            maxRecords: [],
+            experienceLevel: experienceLevel,
+            unit: weightUnit
+        )
+    }
+
+    private func buildBaseStarterWorkout() -> Workout {
+        StarterWorkoutBuilder.build(
+            context: StarterWorkoutContext(
+                experienceLevel: experienceLevel,
+                primaryGoal: primaryGoal,
+                weightUnit: weightUnit,
+                cycleTrackingEnabled: cycleTrackingEnabled,
+                defaultEquipment: defaultEquipment
+            )
+        )
     }
 
     func completeOnboarding() async {
@@ -364,15 +422,22 @@ class OnboardingViewModel: ObservableObject {
     }
 
     func buildStarterWorkout() -> Workout {
-        StarterWorkoutBuilder.build(
-            context: StarterWorkoutContext(
-                experienceLevel: experienceLevel,
-                primaryGoal: primaryGoal,
-                weightUnit: weightUnit,
-                cycleTrackingEnabled: cycleTrackingEnabled,
-                defaultEquipment: defaultEquipment
-            )
-        )
+        var workout = buildBaseStarterWorkout()
+        guard hasCustomCalibratedWeights else { return workout }
+
+        let suggestions = startingWeightSuggestions()
+        for exerciseIndex in workout.exercises.indices {
+            let exerciseName = workout.exercises[exerciseIndex].name
+            guard let suggestion = suggestions.first(where: {
+                $0.exerciseName.compare(exerciseName, options: [.caseInsensitive]) == .orderedSame
+            }),
+            let suggestedWeight = suggestion.suggestedWeight else { continue }
+
+            for setIndex in workout.exercises[exerciseIndex].targetSets.indices {
+                workout.exercises[exerciseIndex].targetSets[setIndex].prescribedWeight = suggestedWeight
+            }
+        }
+        return workout
     }
 
     func trackOnboardingStarted() async {

@@ -42,6 +42,9 @@ public struct Workout: Equatable, Codable, Identifiable, Sendable {
     public var duration: Int  // minutes
     public var completedAt: Date?
     public var kind: WorkoutKind
+    /// Unit of every external load in this record. Missing legacy units stay
+    /// unknown until the user explicitly confirms their original unit.
+    public var weightUnit: WeightUnit?
 
     public init(
         id: String = UUID().uuidString,
@@ -51,7 +54,8 @@ public struct Workout: Equatable, Codable, Identifiable, Sendable {
         notes: String? = nil,
         duration: Int = 0,
         completedAt: Date? = nil,
-        kind: WorkoutKind = .standard
+        kind: WorkoutKind = .standard,
+        weightUnit: WeightUnit? = .lbs
     ) {
         self.id = id
         self.date = date
@@ -61,6 +65,7 @@ public struct Workout: Equatable, Codable, Identifiable, Sendable {
         self.duration = duration
         self.completedAt = completedAt
         self.kind = kind
+        self.weightUnit = weightUnit
     }
 
     // MARK: - Backwards-compatible decoding
@@ -70,7 +75,7 @@ public struct Workout: Equatable, Codable, Identifiable, Sendable {
     // to an empty array so the record is still usable for volume/stats.
 
     private enum CodingKeys: String, CodingKey {
-        case id, date, name, exercises, notes, duration, completedAt, kind
+        case id, date, name, exercises, notes, duration, completedAt, kind, weightUnit
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,11 +88,36 @@ public struct Workout: Equatable, Codable, Identifiable, Sendable {
         duration = (try? container.decode(Int.self, forKey: .duration)) ?? 0
         completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
         kind = (try? container.decode(WorkoutKind.self, forKey: .kind)) ?? .standard
+        weightUnit = try container.decodeIfPresent(WeightUnit.self, forKey: .weightUnit)
+    }
+
+    /// A converted copy; never changes historical input records.
+    public func converted(to unit: WeightUnit) -> Workout? {
+        guard let source = weightUnit else { return nil }
+        guard source != unit else { return self }
+        var result = self
+        for exercise in result.exercises.indices {
+            for set in result.exercises[exercise].targetSets.indices {
+                result.exercises[exercise].targetSets[set].prescribedWeight = WeightQuantity(
+                    value: exercises[exercise].targetSets[set].prescribedWeight, unit: source
+                ).value(in: unit)
+                result.exercises[exercise].targetSets[set].completedWeight =
+                    exercises[exercise].targetSets[set].completedWeight.map {
+                        WeightQuantity(value: $0, unit: source).value(in: unit)
+                    }
+            }
+        }
+        result.weightUnit = unit
+        return result
+    }
+
+    public func totalVolume(in unit: WeightUnit) -> Double? {
+        converted(to: unit)?.totalVolume
     }
 
     public var totalVolume: Double {
         exercises.flatMap { exercise in
-            exercise.targetSets.map { set in
+            exercise.targetSets.filter(\.isComplete).map { set in
                 let reps = set.actualReps ?? set.reps
                 return Double(reps) * set.volumeWeight
             }
