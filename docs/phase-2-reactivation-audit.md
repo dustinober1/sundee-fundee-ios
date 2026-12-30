@@ -125,9 +125,61 @@ slice. Temporary logs use prefix `sf-reactivate-` under
 - The workout journal and presence cache live in the main app container, not an
   App Group; the Watch does not open them, so no cross-process SQLite race is
   claimed either way.
-- Guest restore after an interrupted sign-out is fixed by the same
-  `localReopen` seam, but no isolated-root guest-restore test was added because
-  that branch's legacy-presence migration still uses the production path.
+- Guest restore after an interrupted sign-out uses the same `localReopen` seam.
+  Its isolated-root test was added in the follow-up below, including the legacy
+  presence migration path.
 - Cross-device resurrection without tombstones, automatic Apple revocation, and
   the separate real-account acceptance procedure remain open.
 - **SF-004 remains incomplete and the app is not release-approved.**
+
+## Follow-up: guest restore, partial Keychain cleanup, and process boundary
+
+The guest restore branch previously called legacy presence migration with its
+implicit production path. `AuthViewModel` now injects that migration operation:
+the public production assembly still selects the normal cache path (or its
+configured migration root), while the test supplies a temporary root. The new
+test freezes the guest sidecars, restores the retained guest session, migrates a
+legacy presence record, and verifies a subsequent local write. This closes the
+specific isolated-root coverage gap; it does not simulate process termination.
+
+Keychain cleanup removes `userID` before email/name/profile-owner fields. An
+interruption at that boundary can leave the latter values without a stored
+subject. The profile-owner binding already prevents those fields from being
+restored or inherited by another Apple subject. Restore now also best-effort
+deletes orphaned cached profile values when there is no stored user ID, reducing
+stale PII retention. If a Keychain delete itself continues to fail, the values
+may remain, but have no active subject binding and are not exposed as the
+restored profile. A regression seeds this residue, restores, and signs in as a
+different subject.
+
+The app/extension/Watch file-operation review remains a boundary finding, not a
+cross-process repair. Workout journal and presence sidecars are in the app
+container; `LocalFileOperationLocks` and `FileLifecycleFence` coordinate only
+inside one process. Shared snapshot values use the App Group suite, and the
+Watch `CompleteSetAppIntent` / `AddRestAppIntent` read-modify-write
+`activeWorkoutState` without a session token. `SharedSnapshotStore.sessionLock`
+and its cached freeze state are process-local, so an intent in another process
+may race freeze/clear or act on stale snapshot state. No cross-process atomicity,
+Watch acceptance, or device acceptance is established here. Stale account-a /
+account-b `.lifecycle` files under the developer home were not removed; they are
+outside the repository and require explicit user approval before deletion.
+
+Follow-up verification: `swift test --filter AuthViewModelTests` passed all 34
+tests in the package target. `swiftlint --config .swiftlint.yml` passed with 539
+existing violations and 0 serious issues. No simulator or hosted tests were run.
+These local tests do not close SF-004 or release approval.
+
+The no-receipt `defaultGuestMigration` regression now starts with both production
+sidecar fences durably frozen under its isolated storage root, as after
+interrupted migration preparation. Successful migration and legacy-presence
+transfer demonstrate that this assembly recovered those fences before use. Its
+filtered package test passed after the change. This remains an in-process
+assembly test; it does not establish process-termination or cross-process
+recovery behavior.
+
+The receipt-present production migration regression now also freezes both source
+sidecars after receipt persistence, then retries migration. Retained and newly
+constructed journal/presence writers remain fenced afterward, while the late
+legacy-presence file is still skipped. This covers the in-process
+receipt-before-cleanup recovery boundary; it does not prove process-kill,
+cross-process, or device behavior.
