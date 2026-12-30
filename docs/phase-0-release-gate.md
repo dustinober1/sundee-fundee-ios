@@ -18,7 +18,7 @@ The runner/Xcode combination was checked against the [macOS 15 runner inventory]
 
 ## Gate behavior
 
-`.github/workflows/tests.yml` runs on pull requests and pushes to `main`:
+`.github/workflows/tests.yml` runs only when started by hand. Run the same checks locally for everyday work, and start the workflow before a release to check the pinned Xcode. It does the following:
 
 1. Verify the exact Xcode version/build and install checksum-pinned XcodeGen.
 2. Run the gate's own Python regression tests and the existing local-only CloudKit schema check.
@@ -28,7 +28,7 @@ The runner/Xcode combination was checked against the [macOS 15 runner inventory]
 6. Upload package logs/coverage, iOS build/test logs/xcresult and simulator inventory, and the parity diff on both success and failure.
 7. Fail the aggregate **Phase 0 release gate** check if any prerequisite failed, was skipped, or was cancelled.
 
-Repository administrators should require `Phase 0 release gate` in branch protection/rulesets. This work does not change remote repository settings or prove they are already required.
+Do not make `Phase 0 release gate` a required check in branch protection/rulesets while the workflow is manual: pull requests would wait for a check that never starts.
 
 The known hanging `StoreKitSupportTipStoreIntegrationTests` remains explicitly excluded, as in the previous workflow. Removing that exclusion requires a separate diagnosis. Screenshot UI tests and real CloudKit/HealthKit device acceptance are not covered by this baseline unit-test job.
 
