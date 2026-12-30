@@ -30,6 +30,18 @@ final class ReadinessScenarioTests: XCTestCase {
         XCTAssertEqual(result.state, .maintain)
     }
 
+    func testLowConfidenceKeepsARecoverAssessment() throws {
+        let context = DailyTrainingContext(
+            assessmentDate: Date(), timeZoneIdentifier: "UTC", physiological: .empty,
+            subjective: SubjectiveReadinessSnapshot(energy: 4, fatigue: 6),
+            training: .empty, pain: nil, cyclePhase: nil, cycleConfidence: nil
+        )
+        let result = try XCTUnwrap(ReadinessAssessmentService.assess(context))
+        XCTAssertEqual(result.confidence, .low)
+        XCTAssertEqual(result.totalScore, 40)
+        XCTAssertEqual(result.state, .recover)
+    }
+
     func testLowConfidenceCannotCreateScoreOnlyRest() throws {
         let context = DailyTrainingContext(
             assessmentDate: Date(), timeZoneIdentifier: "UTC", physiological: .empty,
@@ -38,7 +50,7 @@ final class ReadinessScenarioTests: XCTestCase {
         )
         let result = try XCTUnwrap(ReadinessAssessmentService.assess(context))
         XCTAssertEqual(result.confidence, .low)
-        XCTAssertEqual(result.state, .maintain)
+        XCTAssertEqual(result.state, .recover, "Thin data may advise recovery, but not a full rest day")
     }
 
     func testScoreAndReasonsAreDeterministic() {

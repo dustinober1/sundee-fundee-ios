@@ -70,6 +70,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Account deletion now removes your iCloud records type by type and checks that
+  none are left, instead of relying on deleting the whole default zone.
+- Deleting your account now finishes right away and returns you to the welcome
+  screen. If Apple still lists the app under Sign in with Apple, you're shown how
+  to remove it.
+- Readiness can now suggest Recover when there isn't much data yet. Before, days
+  with low scores were shown as Maintain.
+- Rising training volume no longer triggers a false plateau warning around New
+  Year.
 - Benchmark results can now be deleted. Each result in a benchmark's history
   has a menu with Delete Result (with confirmation), so a mistyped score no
   longer sticks. Benchmark save and load problems now show an alert instead of

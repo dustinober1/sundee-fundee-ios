@@ -201,6 +201,14 @@ public struct AuthView: View {
             Spacer()
 
             VStack(spacing: AppTheme.Spacing.lg) {
+                if let notice = authViewModel.accountDeletionNotice {
+                    Text(notice.message)
+                        .font(AppTheme.Typography.bodySmall)
+                        .foregroundColor(AppTheme.Text.primary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Button(action: {
                     Task {
                         await authViewModel.signInWithApple()

@@ -415,16 +415,67 @@ public final class CloudKitClient: DataClientProtocol, @unchecked Sendable {
         }
     }
 
-    /// Deletes all data in the private database.
+    /// Deletes all of the user's records in the private database.
+    ///
+    /// Records live in the default zone, which can't be relied on to be
+    /// deletable as a whole, so they are deleted type by type.
     public func deleteAllData() async throws {
+        guard database.databaseScope == .private else { throw DataError.permissionDenied }
+        try await PrivateRecordEraser(
+            recordTypes: RecordLifecycleRegistry.privateDeletionRecordTypes,
+            recordIDs: { try await self.allRecordIDs(recordType: $0) },
+            delete: { try await self.deleteIgnoringMissing($0) }
+        ).eraseAll()
+    }
+
+    private func allRecordIDs(recordType: String) async throws -> [CKRecord.ID] {
+        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
         do {
-            _ = try await database.deleteRecordZone(withID: .default)
+            var (matches, cursor) = try await database.records(matching: query, desiredKeys: [])
+            var recordIDs = matches.map(\.0)
+            while let next = cursor {
+                (matches, cursor) = try await database.records(
+                    continuingMatchFrom: next,
+                    desiredKeys: []
+                )
+                recordIDs += matches.map(\.0)
+            }
+            return recordIDs
         } catch {
-            // Repeating an acknowledged/interrupted deletion is safe.
-            if let error = error as? CKError,
-               error.code == .zoneNotFound || error.code == .unknownItem { return }
+            if Self.isMissingRecordTypeError(error) { return [] }
+            ckLogger.error("❌ DELETE ALL \(recordType): \(error.localizedDescription)")
+            throw isQueryableError(error)
+                ? DataError.schemaNotDeployed(recordType: recordType, detail: error.localizedDescription)
+                : mapCKError(error, recordID: nil)
+        }
+    }
+
+    private func deleteIgnoringMissing(_ recordIDs: [CKRecord.ID]) async throws {
+        do {
+            let (_, results) = try await database.modifyRecords(saving: [], deleting: recordIDs)
+            for (recordID, result) in results {
+                if case .failure(let error) = result,
+                   (error as? CKError)?.code != .unknownItem {
+                    throw mapCKError(error, recordID: recordID)
+                }
+            }
+        } catch let error as DataError {
+            throw error
+        } catch {
             throw mapCKError(error, recordID: nil)
         }
+    }
+
+    /// True only when the record type itself doesn't exist, so it can't hold
+    /// records. A missing index is different: records may exist but be hidden.
+    static func isMissingRecordTypeError(_ error: Error) -> Bool {
+        let description = error.localizedDescription.lowercased()
+        if description.contains("not marked queryable") || description.contains("not marked indexable") {
+            return false
+        }
+        return (error as? CKError)?.code == .unknownItem
+            || description.contains("record type does not exist")
+            || description.contains("did not find record type")
     }
 
     // MARK: - saveFromJSON (SyncQueue replay path)

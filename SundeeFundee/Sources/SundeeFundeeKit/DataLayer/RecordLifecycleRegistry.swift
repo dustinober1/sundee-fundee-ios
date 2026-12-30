@@ -414,6 +414,14 @@ public enum RecordLifecycleRegistry {
         descriptors.filter { $0.exportPolicy == .include }
     }
 
+    /// Every private storage name that account deletion must empty, including
+    /// legacy names.
+    static var privateDeletionRecordTypes: [String] {
+        descriptors
+            .filter { $0.deletionPolicy == .privateAccount }
+            .flatMap { [$0.cloudKitRecordType] + $0.aliases.map(\.storageName) }
+    }
+
     public static var publicOwnerDeletionDescriptors: [RecordLifecycleDescriptor] {
         descriptors.filter {
             if case .publicRecordsOwnedBy = $0.deletionPolicy { return true }

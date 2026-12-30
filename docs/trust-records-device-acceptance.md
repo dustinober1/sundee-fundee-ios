@@ -81,12 +81,13 @@ than claiming manual coverage from a network toggle.
    cleanup, local purge and after `dataDeleted` persistence. Relaunch shows
    resumable deletion, no replay. Retry is idempotent. Check every registered
    private category and only A-owned public rows; B's sentinels must survive.
-3. **Revocation blocker:** with current production implementation, successful
-   data cleanup must **not** claim complete automatic deletion. It explains
-   manual Apple authorization removal and retains intent. With separate consent,
-   remove authorization in Apple Account settings, wait for propagation and
-   retry. Lookup failure/`.transferred` alone must not be treated as revoked.
-   Automatic revocation remains blocked pending the architecture decision.
+3. **Manual Apple access removal:** after data cleanup the app must sign out and
+   show the steps for removing Sundee Fundee under Sign in with Apple. It must
+   not claim that Apple access was removed. Follow the steps on the device and
+   confirm they match the current Settings screens. Separately, force quit right
+   after data deletion and relaunch: deletion finishes without another Apple
+   sign-in. Sign in again without removing access: the account starts empty.
+   See the [revocation decision](apple-revocation-decision.md).
 4. **Delayed producers:** keep A's workout/readiness/cycle requests in flight
    while starting deletion. Let them return after cleanup. No snapshot or queued
    record may reappear. Check temporary exports/reports and local sidecar files;
