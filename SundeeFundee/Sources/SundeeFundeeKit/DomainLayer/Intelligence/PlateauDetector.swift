@@ -226,29 +226,32 @@ public enum PlateauDetector {
     /// - Parameters:
     ///   - workouts: All completed workouts.
     ///   - windowWeeks: Number of weeks to evaluate (default 4).
+    ///   - now: The end of the evaluation window.
+    ///   - calendar: The calendar that defines week boundaries.
     /// - Returns: Alerts for exercises with stalled volume.
     public static func detectVolumePlateaus(
         from workouts: [Workout],
-        windowWeeks: Int = 4
+        windowWeeks: Int = 4,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> [PlateauAlert] {
-        let calendar = Calendar.current
-        let cutoffDate = calendar.date(byAdding: .weekOfYear, value: -windowWeeks, to: Date()) ?? Date()
+        let cutoffDate = calendar.date(byAdding: .weekOfYear, value: -windowWeeks, to: now) ?? now
         let recentWorkouts = workouts.compactMap { $0.converted(to: .lbs) }
             .filter { $0.date >= cutoffDate && $0.isComplete }
 
         guard recentWorkouts.count >= 2 else { return [] }
 
-        // Group workouts by week number
-        var weeklyVolume: [Int: [String: Double]] = [:]
+        // Key by week start: week numbers restart mid-week around New Year.
+        var weeklyVolume: [Date: [String: Double]] = [:]
         for workout in recentWorkouts {
-            let weekNumber = calendar.component(.weekOfYear, from: workout.date)
-            let yearWeek = calendar.component(.year, from: workout.date) * 100 + weekNumber
+            let weekStart = calendar.dateInterval(of: .weekOfYear, for: workout.date)?.start
+                ?? calendar.startOfDay(for: workout.date)
             for exercise in workout.exercises {
                 let volume = exercise.targetSets.reduce(0.0) { sum, set in
                     let reps = set.actualReps ?? set.reps
                     return sum + Double(reps) * set.volumeWeight
                 }
-                weeklyVolume[yearWeek, default: [:]][exercise.name, default: 0] += volume
+                weeklyVolume[weekStart, default: [:]][exercise.name, default: 0] += volume
             }
         }
 
