@@ -338,36 +338,23 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Private Methods
 
-    private func loadStats() async {
+    func loadStats() async {
         let calendar = Calendar.current
         let now = Date()
-        let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start
         let monthStart = calendar.date(byAdding: .month, value: -1, to: now) ?? now
 
-        if healthClient.isAvailable {
-            do {
-                let workouts = try await healthClient.fetchWorkouts(startDate: weekStart, endDate: nil, limit: 30)
-                if let weekStart {
-                    workoutsThisWeek = workouts.filter { $0.startDate >= weekStart }.count
-                }
-            } catch {
-                // HealthKit not authorized or query failed
-            }
-        }
-
-        if workoutsThisWeek == 0 {
-            do {
-                let recentWorkouts: [Workout] = try await dataClient.fetch(
-                    recordType: "Workout",
-                    predicate: NSPredicate(value: true),
-                    sortDescriptors: [NSSortDescriptor(key: "date", ascending: false)]
-                )
-                if let weekStart {
-                    workoutsThisWeek = recentWorkouts.filter { ($0.completedAt ?? .distantPast) >= weekStart }.count
-                }
-            } catch {
-                // CloudKit unavailable — leave at default 0
-            }
+        // Count only workouts finished in the app, the same as the weekly plan.
+        // Apple Health also holds walks, runs and other apps' sessions, which
+        // made this number disagree with "1 of 3 workouts complete".
+        do {
+            let workouts: [Workout] = try await dataClient.fetchAll(recordType: "Workout")
+            workoutsThisWeek = WeeklyPlanService.completedWorkouts(
+                in: workouts,
+                weekContaining: now,
+                calendar: calendar
+            ).count
+        } catch {
+            // Storage unavailable — keep the last known count
         }
 
         do {
