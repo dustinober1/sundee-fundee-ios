@@ -82,6 +82,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   matches your weekly plan and updates after each workout. Before, it could also
   count walks, runs and other apps' workouts from Apple Health.
 - Today no longer shows the same "Continue" suggestion twice.
+- Missed-workout suggestions now check the days you actually planned. Before,
+  they looked one day late, could flag a whole new week as missed on Sundays,
+  and could overstate how many workouts were rescheduled.
 - Rising training volume no longer triggers a false plateau warning around New
   Year.
 - Benchmark results can now be deleted. Each result in a benchmark's history
