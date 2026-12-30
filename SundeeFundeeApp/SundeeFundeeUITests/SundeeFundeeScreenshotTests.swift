@@ -70,8 +70,13 @@ final class SundeeFundeeScreenshotTests: XCTestCase {
         todayButton.tap()
         XCTAssertTrue(waitForScreen(title: "Today", timeout: 10), "Did not return to Today")
 
+        let moreTodayButton = app.buttons["More Today"].firstMatch
+        XCTAssertTrue(scrollToElement(moreTodayButton, in: app.scrollViews.firstMatch), "Missing More Today button")
+        moreTodayButton.tap()
+        XCTAssertTrue(app.navigationBars["More Today"].waitForExistence(timeout: 10), "Missing More Today sheet")
+
         let benchmarksButton = app.buttons["Benchmarks"].firstMatch
-        XCTAssertTrue(scrollToElement(benchmarksButton, in: app.scrollViews.firstMatch), "Missing Benchmarks shortcut")
+        XCTAssertTrue(scrollToElement(benchmarksButton, in: app.tables.firstMatch), "Missing Benchmarks shortcut")
         benchmarksButton.tap()
         XCTAssertTrue(waitForScreen(title: "Benchmarks", timeout: 10), "Missing Benchmarks screen")
 
