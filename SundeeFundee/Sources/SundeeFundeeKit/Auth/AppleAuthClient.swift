@@ -246,7 +246,7 @@ public actor AppleAuthClient: AppleAuthClientProtocol {
             throw AuthError.authorizationFailed(underlying: nil)
         }
 
-        authLogger.error("Apple token revocation requires a trusted service; deletion remains pending")
+        authLogger.info("Apple token revocation requires a trusted service; the user must remove access manually")
         throw AppleRevocationError.trustedServiceRequired
     }
 }
