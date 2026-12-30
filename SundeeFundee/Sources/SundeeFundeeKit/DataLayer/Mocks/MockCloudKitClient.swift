@@ -36,7 +36,7 @@ public final class MockCloudKitClient: DataClientProtocol, PersistedRecordTypeLi
     /// In-memory storage grouped by record type.
     /// Each record is stored as a dictionary representation.
     private var storage: [String: [[String: Any]]] = [:]
-    private var failingFetchRecordTypes: Set<String> = []
+    private var fetchFailures: [String: DataError] = [:]
 
     /// Serial queue for thread-safe access.
     private let queue = DispatchQueue(label: "com.sundeefundee.mock-cloudkit-client", qos: .userInitiated)
@@ -72,11 +72,8 @@ public final class MockCloudKitClient: DataClientProtocol, PersistedRecordTypeLi
         predicate: NSPredicate,
         sortDescriptors: [NSSortDescriptor]?
     ) async throws -> [T] where T: Decodable & Sendable {
-        let shouldFail = queue.sync {
-            failingFetchRecordTypes.contains(recordType)
-        }
-        if shouldFail {
-            throw DataError.networkError(underlying: nil)
+        if let failure = queue.sync(execute: { fetchFailures[recordType] }) {
+            throw failure
         }
 
         // Get records for this type (thread-safe)
@@ -248,19 +245,19 @@ public final class MockCloudKitClient: DataClientProtocol, PersistedRecordTypeLi
     public func reset() {
         queue.sync {
             storage.removeAll()
-            failingFetchRecordTypes.removeAll()
+            fetchFailures.removeAll()
         }
     }
 
     /// Enables or disables a deterministic fetch failure for lifecycle and
     /// partial-export tests.
-    public func setFetchFailure(_ shouldFail: Bool, for recordType: String) {
+    public func setFetchFailure(
+        _ shouldFail: Bool,
+        for recordType: String,
+        error: DataError = .networkError(underlying: nil)
+    ) {
         queue.sync {
-            if shouldFail {
-                failingFetchRecordTypes.insert(recordType)
-            } else {
-                failingFetchRecordTypes.remove(recordType)
-            }
+            fetchFailures[recordType] = shouldFail ? error : nil
         }
     }
 
