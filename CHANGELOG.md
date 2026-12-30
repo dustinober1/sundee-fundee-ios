@@ -84,7 +84,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Today no longer shows the same "Continue" suggestion twice.
 - Missed-workout suggestions now check the days you actually planned. Before,
   they looked one day late, could flag a whole new week as missed on Sundays,
-  and could overstate how many workouts were rescheduled.
+  and could count days from before you started using the app.
+- Removed the "Recover this week" button, which never changed your schedule. A
+  short note now says how many planned workouts you missed.
 - Rising training volume no longer triggers a false plateau warning around New
   Year.
 - Benchmark results can now be deleted. Each result in a benchmark's history
