@@ -10,20 +10,16 @@ public struct MissedWorkoutRecoveryPlan: Sendable, Equatable {
     /// The raw reshuffle result from `ScheduleReshuffler`.
     public let result: ScheduleReshuffler.ReshuffleResult
 
-    /// A human-readable summary for the recovery card body.
+    /// A short note about what was missed. Nothing is rescheduled for the
+    /// user, so the wording must not claim that it was.
     public let userSummary: String
-
-    /// The title for the primary action button.
-    public let actionTitle: String
 
     public init(
         result: ScheduleReshuffler.ReshuffleResult,
-        userSummary: String,
-        actionTitle: String
+        userSummary: String
     ) {
         self.result = result
         self.userSummary = userSummary
-        self.actionTitle = actionTitle
     }
 }
 
@@ -41,11 +37,15 @@ public enum MissedWorkoutRecoveryService {
     /// week's first day), so "earlier this week" is right whether the week
     /// starts on Sunday or Monday.
     ///
-    /// - Parameter preferredWeekdays: `Calendar` weekday numbers (1 = Sunday,
-    ///   7 = Saturday), as saved in `WeeklyTrainingPlan`.
+    /// - Parameters:
+    ///   - preferredWeekdays: `Calendar` weekday numbers (1 = Sunday,
+    ///     7 = Saturday), as saved in `WeeklyTrainingPlan`.
+    ///   - startedOn: When the user started using the app. That day and any
+    ///     day before it can't be missed.
     public static func recoveryPlan(
         preferredWeekdays: [Int],
         workouts: [Workout],
+        startedOn: Date,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> MissedWorkoutRecoveryPlan? {
@@ -61,6 +61,15 @@ public enum MissedWorkoutRecoveryService {
                 .map { positionInWeek(calendar.component(.weekday, from: $0)) }
         )
 
+        let lastExcusedDay: Int
+        if let week = calendar.dateInterval(of: .weekOfYear, for: now), startedOn >= week.start {
+            lastExcusedDay = startedOn < week.end
+                ? positionInWeek(calendar.component(.weekday, from: startedOn))
+                : 7
+        } else {
+            lastExcusedDay = 0
+        }
+
         return recoveryPlan(
             weeklyPlan: plannedDays.sorted().map { day in
                 ScheduleReshuffler.PlannedSession(
@@ -72,7 +81,9 @@ public enum MissedWorkoutRecoveryService {
                 )
             },
             completedDays: completedDays,
-            missedDays: plannedDays.filter { $0 < today && !completedDays.contains($0) },
+            missedDays: plannedDays.filter {
+                $0 > lastExcusedDay && $0 < today && !completedDays.contains($0)
+            },
             currentDay: today
         )
     }
@@ -100,51 +111,17 @@ public enum MissedWorkoutRecoveryService {
             currentDay: currentDay
         )
 
-        let droppedCount = reshuffleResult.droppedSessions.count
-        // Count only the missed sessions that moved, not ones already planned.
-        let rescheduledCount = weeklyPlan.filter { missedDays.contains($0.dayOfWeek) }.count - droppedCount
-
-        let userSummary = buildUserSummary(
-            rescheduledCount: rescheduledCount,
-            droppedCount: droppedCount,
-            missedCount: missedDays.count
-        )
-
-        let actionTitle = droppedCount > 0
-            ? "Apply new week"
-            : "Recover this week"
-
         return MissedWorkoutRecoveryPlan(
             result: reshuffleResult,
-            userSummary: userSummary,
-            actionTitle: actionTitle
+            userSummary: userSummary(missedCount: missedDays.count)
         )
     }
 
     // MARK: - Private
 
-    private static func buildUserSummary(
-        rescheduledCount: Int,
-        droppedCount: Int,
-        missedCount: Int
-    ) -> String {
-        var parts: [String] = []
-
-        if rescheduledCount > 0 {
-            let sessionWord = rescheduledCount == 1 ? "workout" : "workouts"
-            parts.append("Rescheduled \(rescheduledCount) \(sessionWord)")
-        }
-
-        if droppedCount > 0 {
-            let sessionWord = droppedCount == 1 ? "session" : "sessions"
-            parts.append("dropped \(droppedCount) \(sessionWord)")
-        }
-
-        if parts.isEmpty {
-            return "You missed \(missedCount) \(missedCount == 1 ? "workout" : "workouts") but no changes were needed."
-        }
-
-        let summary = parts.joined(separator: ", ")
-        return summary.prefix(1).uppercased() + summary.dropFirst()
+    private static func userSummary(missedCount: Int) -> String {
+        let (workouts, them) = missedCount == 1 ? ("workout", "it") : ("workouts", "them")
+        return "You missed \(missedCount) planned \(workouts) this week. "
+            + "Fit \(them) in when you can, or carry on with your next one."
     }
 }
