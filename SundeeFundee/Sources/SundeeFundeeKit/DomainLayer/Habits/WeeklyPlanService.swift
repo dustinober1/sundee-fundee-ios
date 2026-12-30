@@ -20,6 +20,12 @@ public actor WeeklyPlanService {
         return plans.first { calendar.isDate($0.weekStartDate, inSameDayAs: weekStart) }
     }
 
+    /// When the user's first weekly plan was made, or `nil` if there is none.
+    public func firstPlanDate() async -> Date? {
+        let plans: [WeeklyTrainingPlan] = (try? await dataClient.fetchAll(recordType: Self.recordType)) ?? []
+        return plans.map(\.dateCreated).min()
+    }
+
     public func createOrUpdateCurrentPlan(
         targetWorkoutCount: Int,
         preferredWeekdays: [Int],
