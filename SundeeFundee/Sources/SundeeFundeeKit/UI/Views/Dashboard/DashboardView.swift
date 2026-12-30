@@ -881,64 +881,29 @@ public struct DashboardView: View {
     // MARK: - Stat Cards
 
     private var compactTodaySnapshot: some View {
-        VStack(spacing: AppTheme.Spacing.md) {
-            HStack(spacing: AppTheme.Spacing.md) {
-                StatCard(
-                    value: "\(viewModel.workoutsThisWeek)",
-                    label: "This Week"
-                )
-                .accessibilityLabel("Workouts this week")
-                .accessibilityValue("\(viewModel.workoutsThisWeek)")
+        HStack(spacing: AppTheme.Spacing.md) {
+            StatCard(
+                value: "\(viewModel.workoutsThisWeek)",
+                label: "This Week"
+            )
+            .accessibilityLabel("Workouts this week")
+            .accessibilityValue("\(viewModel.workoutsThisWeek)")
 
-                StatCard(
-                    value: "\(viewModel.prsThisMonth)",
-                    label: "PRs"
-                )
-                .accessibilityLabel("Personal records this month")
-                .accessibilityValue("\(viewModel.prsThisMonth)")
+            StatCard(
+                value: "\(viewModel.prsThisMonth)",
+                label: "PRs"
+            )
+            .accessibilityLabel("Personal records this month")
+            .accessibilityValue("\(viewModel.prsThisMonth)")
 
-                StatCard(
-                    value: viewModel.activeProgramName ?? "Open",
-                    label: "Plan"
-                )
-                .accessibilityLabel("Active program")
-                .accessibilityValue(viewModel.activeProgramName ?? "open")
-            }
-            .accessibilityElement(children: .contain)
-
-            if let todayAction = viewModel.todayAction {
-                actionPill(title: todayAction.title, subtitle: todayAction.subtitle, icon: todayAction.systemImage)
-            } else if let decision = viewModel.todayTrainingDecision {
-                actionPill(title: decision.title, subtitle: decision.subtitle, icon: decision.systemImage)
-            }
+            StatCard(
+                value: viewModel.activeProgramName ?? "Open",
+                label: "Plan"
+            )
+            .accessibilityLabel("Active program")
+            .accessibilityValue(viewModel.activeProgramName ?? "open")
         }
-    }
-
-    private func actionPill(title: String, subtitle: String, icon: String) -> some View {
-        HStack(spacing: AppTheme.Spacing.sm) {
-            Image(systemName: icon)
-                .foregroundColor(AppTheme.Accent.gold)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: AppTheme.Spacing.xs) {
-                Text(title)
-                    .font(AppTheme.Typography.labelLarge)
-                    .foregroundColor(AppTheme.Text.primary)
-                Text(subtitle)
-                    .font(AppTheme.Typography.bodySmall)
-                    .foregroundColor(AppTheme.Text.secondary)
-                    .lineLimit(2)
-            }
-
-            Spacer()
-        }
-        .padding(AppTheme.Spacing.md)
-        .background(AppTheme.Background.cream.opacity(0.45))
-        .cornerRadius(AppTheme.CornerRadius.medium)
-        .overlay(
-            RoundedRectangle(cornerRadius: AppTheme.CornerRadius.medium)
-                .stroke(AppTheme.Accent.gold.opacity(0.18), lineWidth: 1)
-        )
+        .accessibilityElement(children: .contain)
     }
 
     private var statCards: some View {
